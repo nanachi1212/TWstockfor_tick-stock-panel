@@ -67,11 +67,10 @@ class QuoteSubscriber:
     改為每連接獨立訂閱者後, 事件對所有客戶端廣播。
     """
 
-    def __init__(self, max_alerts: int = 1000, max_reviews: int = 200) -> None:
+    def __init__(self, max_alerts: int = 1000) -> None:
         self._event = threading.Event()
         self._lock = threading.Lock()
         self._max_alerts = max_alerts
-        self._max_reviews = max_reviews
         self._quote_updated = False
         self._strategy_results_updated = False
         self._depth_updated = False
@@ -171,7 +170,6 @@ class QuoteService:
 
         # 取得元資訊 (給 SSE / status 用)
         self._fetch_time: float = 0.0       # perf_counter (用於計算 quote_age_ms)
-        self._fetch_ms: float = 0.0         # 取得耗時 (毫秒)
         # _fetched_at 持久化到 preferences: 行程重啟後仍能顯示"最後取得"時間,
         # 不因關閉開關/重啟而歸零 (資料頁卡片常駐顯示, 方便判斷上次取得時刻)。
         try:
@@ -429,7 +427,6 @@ class QuoteService:
         # ---- 更新元資訊 ----
         with self._lock:
             self._fetch_time = now_ts
-            self._fetch_ms = fetch_ms
             self._fetched_at = fetched_at
             self._symbol_count = len(stock_records)
             self._index_symbol_count = len(index_records)

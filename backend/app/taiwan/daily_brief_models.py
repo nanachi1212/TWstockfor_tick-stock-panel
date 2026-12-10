@@ -195,11 +195,3 @@ class SavedDailyBrief(BaseModel):
     ai_status: Literal["success", "not_generated", "failed", "live_ai_not_tested"] = "not_generated"
     ai_error: str | None = None
     legacy_unit_normalized: bool = Field(False, description="Read-only view converted legacy numeric units; any saved AI text remains unchanged.")
-
-
-class CreateDailyBriefRequest(BaseModel):
-    """Client request to collate today's deterministic daily brief."""
-
-    target_date: str | None = None
-    include_strategy_matches: bool = True
-    portfolio_holdings: list[dict[str, Any]] = Field(default_factory=list)

@@ -171,17 +171,6 @@ def get_ai_config_int(key: str, default: int) -> int:
     return int(getattr(settings, key, default) or default)
 
 
-def get_env_backed_secret(field: str, env_name: str) -> str:
-    """取環境變數後備的金鑰(外掛 API Key 等):secrets.json 優先,否則環境變數。
-
-    UI 寫入 secrets.json 後即覆蓋 .env。
-    """
-    val = load().get(field)
-    if val:
-        return str(val).strip()
-    return os.environ.get(env_name, "").strip()
-
-
 def mask(key: str, prefix: int = 4, suffix: int = 4) -> str:
     """脫敏顯示。"""
     if not key:

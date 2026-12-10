@@ -30,6 +30,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from app.secrets_store import mask
+
 logger = logging.getLogger(__name__)
 
 _lock = threading.Lock()
@@ -110,15 +112,6 @@ def _save_secrets(secrets: dict[str, str]) -> None:
 
 
 # ── Public API ───────────────────────────────────────────────────────────────
-
-def mask(key: str, prefix: int = 4, suffix: int = 4) -> str:
-    """Mask key for display — never return the real value to the frontend."""
-    if not key:
-        return ""
-    if len(key) <= prefix + suffix:
-        return "•" * len(key)
-    return f"{key[:prefix]}{'•' * 6}{key[-suffix:]}"
-
 
 def list_profiles() -> list[dict]:
     """Return profile metadata list (no key values)."""

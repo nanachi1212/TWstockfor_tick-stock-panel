@@ -195,7 +195,6 @@ class EnrichedPublication:
         self.recover = recover
         self._publishing = False
         self._changed = False
-        self._base_generation: str | None = None
         self._publication_id = uuid.uuid4().hex
 
     def begin(self) -> None:
@@ -266,7 +265,6 @@ class EnrichedPublication:
         generation = None if current is None else current.get("generation")
         if not isinstance(generation, str) or not generation:
             generation = uuid.uuid4().hex
-        self._base_generation = generation
         _write_marker(path, {
             "state": "publishing",
             "generation": generation,
