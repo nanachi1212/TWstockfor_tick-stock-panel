@@ -463,12 +463,6 @@ class BuyPointStrategyStore:
                 last_triggered,
             )
 
-    def set_state(self, key: str, state: str) -> None:
-        with self._lock:
-            payload = self._read()
-            payload.setdefault("states", {})[key] = state
-            self._write(payload)
-
     def mark_triggered(self, key: str, timestamp: float) -> None:
         with self._lock:
             payload = self._read()

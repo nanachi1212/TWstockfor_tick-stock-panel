@@ -47,9 +47,6 @@ class CustomSourceConfig:
     datasets: dict[str, DatasetConfig] = field(default_factory=dict)
     path: Path | None = None
 
-    def has_dataset(self, name: DatasetName) -> bool:
-        return name in self.datasets
-
 
 def _auth_from_dict(raw: dict[str, Any] | None) -> AuthConfig:
     raw = raw or {}

@@ -176,7 +176,6 @@ def sync_minute_batch(
     batch_size: int | None = None,
     rpm: int | None = None,
     on_chunk_done: Callable[[int, int, str], None] | None = None,
-    segment_trading_days: int = 20,
     on_segment: Callable[[pl.DataFrame], None] | None = None,
     asset_type: AssetType = "stock",
 ) -> pl.DataFrame:

@@ -215,12 +215,9 @@ class KlineRepository:
         # 完整 enriched 歷史 (含所有指標, 供 filter_history 策略使用)
         self._enriched_history_cache: pl.DataFrame | None = None  # ~100万行
         self._enriched_history_start: date | None = None
-        self._enriched_history_generation: str | None = None
         self._index_instruments_cache: pl.DataFrame | None = None
         self._etf_enriched_cache: pl.DataFrame | None = None
         self._etf_enriched_cache_date: date | None = None
-        self._etf_live_agg_cache: pl.DataFrame | None = None
-        self._etf_live_agg_cache_date: date | None = None
         self._etf_instruments_cache: pl.DataFrame | None = None
         # symbol 集合 memo (隨對應 instruments 快取失效): 供每請求資產分流用
         self._index_symbol_set_cache: set[str] | None = None
@@ -250,15 +247,6 @@ class KlineRepository:
         self._inst_glob = str(store.data_dir / "instruments" / "**" / "*.parquet")
         self._index_inst_glob = str(store.data_dir / "instruments_index" / "**" / "*.parquet")
         self._etf_inst_glob = str(store.data_dir / "instruments_etf" / "**" / "*.parquet")
-
-    def execute_all(self, sql: str, params: list | None = None) -> list[tuple]:
-        """執行緒安全的 SELECT → fetchall。DuckDB 單 connection 非執行緒安全，所有讀路徑須走此方法。"""
-        with self._lock:
-            cursor = self.db.cursor()
-            try:
-                return cursor.execute(sql, params or []).fetchall()
-            finally:
-                cursor.close()
 
     def execute_one(self, sql: str, params: list | None = None) -> tuple | None:
         """執行緒安全的 SELECT → fetchone。"""
@@ -376,7 +364,6 @@ class KlineRepository:
         self._enriched_cache_date = None
         self._enriched_history_cache = None
         self._enriched_history_start = None
-        self._enriched_history_generation = None
         self._live_agg_cache = None
         self._live_agg_cache_date = None
         self._live_agg_check_date = None
@@ -384,8 +371,6 @@ class KlineRepository:
         self._index_instruments_cache = None
         self._etf_enriched_cache = None
         self._etf_enriched_cache_date = None
-        self._etf_live_agg_cache = None
-        self._etf_live_agg_cache_date = None
         self._etf_instruments_cache = None
         self._index_symbol_set_cache = None
         self._etf_symbol_set_cache = None
@@ -497,7 +482,6 @@ class KlineRepository:
                         )
                     self._enriched_history_cache = df_full
                     self._enriched_history_start = df_full["date"].min()
-                    self._enriched_history_generation = refresh_generation
                     logger.info("enriched 歷史快取: %d rows, %s ~ %s",
                                 len(df_full), self._enriched_history_start, latest)
 
