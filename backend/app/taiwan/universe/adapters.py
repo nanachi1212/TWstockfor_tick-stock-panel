@@ -22,7 +22,6 @@ Strictly adheres to:
 from __future__ import annotations
 
 import json
-import logging
 import re
 from dataclasses import dataclass, replace
 from html import unescape
@@ -33,9 +32,7 @@ import httpx
 from app.taiwan.providers.http import taiwan_client
 from app.taiwan.realtime.calendar import taipei_now
 from app.taiwan.universe.industry_classification import resolve_industry_name
-from app.taiwan.universe.models import OFFICIAL_ORDINARY_ETF_TYPES, TaiwanInstrument
-
-logger = logging.getLogger(__name__)
+from app.taiwan.universe.models import TaiwanInstrument
 
 OFFICIAL_HEADERS = {"User-Agent": "Mozilla/5.0"}
 
@@ -287,32 +284,6 @@ def parse_isin_html(
     return instruments
 
 
-def fetch_official_twse_etf_products(timeout: float = 10.0) -> dict[str, OfficialEtfProductMeta]:
-    """Fetch official TWSE ETF product categories and underlying index from t187ap47_L.
-
-    Returns:
-        dict[code, OfficialEtfProductMeta]
-    """
-    try:
-        response = _get_response(TWSE_ETF_PRODUCTS_URL, timeout)
-        response.raise_for_status()
-        data = response.json()
-        product_map: dict[str, OfficialEtfProductMeta] = {}
-        for r in data:
-            code = r.get("基金代號") or r.get("證券代號") or list(r.values())[1]
-            cat = r.get("基金類型") or list(r.values())[3]
-            idx_name = r.get("標的指數/追蹤指數名稱") or list(r.values())[6] or ""
-            if code and cat:
-                product_map[str(code).strip()] = OfficialEtfProductMeta(
-                    fund_type=str(cat).strip(),
-                    underlying_index=str(idx_name).strip(),
-                )
-        return product_map
-    except Exception as e:
-        logger.warning("Could not fetch official TWSE ETF product metadata: %s", e)
-        return {}
-
-
 class TwseInstrumentAdapter:
     """Fetches and parses TWSE official ISIN securities list."""
 
@@ -331,17 +302,11 @@ class TwseInstrumentAdapter:
     ) -> list[TaiwanInstrument]:
         if html_content is None:
             return _official_company_directory("TWSE", TWSE_COMPANIES_URL) + _official_twse_etf_directory()
-        html = html_content
-        # If live and no product types injected, fetch live product types
-        prod_types = official_product_types
-        if prod_types is None and html_content is None:
-            prod_types = fetch_official_twse_etf_products()
-
         return parse_isin_html(
-            html,
+            html_content,
             exchange="TWSE",
             source_name="TWSE_ISIN",
-            official_product_types=prod_types,
+            official_product_types=official_product_types,
         )
 
 
@@ -421,16 +386,17 @@ def _official_twse_etf_directory() -> list[TaiwanInstrument]:
         code, name = row.get("基金代號"), row.get("基金簡稱")
         if not code or not name:
             raise ValueError(f"official directory schema changed: {TWSE_ETF_PRODUCTS_URL}")
-        scope = {"是": "foreign", "否": "domestic"}.get(str(row.get("是否包含國外成分股", "")).strip(), "unknown")
+        code, name = str(code).strip(), unescape(str(name)).strip()
         fund_type = str(row.get("基金類型", "")).strip()
-        category = "foreign_equity" if scope == "foreign" else "domestic_equity" if scope == "domestic" else "unknown"
-        code = str(code).strip()
+        meta = OfficialEtfProductMeta(fund_type, str(row.get("標的指數/追蹤指數名稱") or "").strip())
+        category, source, scope, multiplier = classify_etf_provenance(code, name, None, {code: meta})
+        # The official foreign-component flag outranks scope inferred from fund type or index name.
+        scope = {"是": "foreign", "否": "domestic"}.get(str(row.get("是否包含國外成分股", "")).strip(), scope)
         instruments.append(TaiwanInstrument(
-            symbol=f"{code}.TWSE", code=code, exchange="TWSE", name=unescape(str(name)).strip(), instrument_type="etf",
+            symbol=f"{code}.TWSE", code=code, exchange="TWSE", name=name, instrument_type="etf",
             listing_status="active", listing_date=str(row.get("上市日期") or "").strip() or None,
             isin=None, industry=None, cfi_code=None, raw_category=fund_type, is_supported=True,
             source="TWSE_OPENAPI", updated_at=now, etf_category=category,
-            classification_source="official_metadata" if fund_type in OFFICIAL_ORDINARY_ETF_TYPES else None,
-            underlying_scope=scope,
+            classification_source=source, underlying_scope=scope, leverage_multiplier=multiplier,
         ))
     return instruments
