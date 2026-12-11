@@ -218,19 +218,3 @@ export function buildExtColumnsParam(columns: ColumnConfig[]): string {
     .map(c => `${(c.source as { type: 'ext'; configId: string; fieldName: string }).configId}.${(c.source as { type: 'ext'; configId: string; fieldName: string }).fieldName}`)
     .join(',')
 }
-
-/** 根據 ext schema 資料創建 ext 列設定。 */
-export function createExtColumn(
-  configId: string,
-  _configLabel: string,
-  fieldName: string,
-  fieldLabel?: string,
-): ColumnConfig {
-  return {
-    id: `ext:${configId}:${fieldName}`,
-    source: { type: 'ext', configId, fieldName, fieldLabel },
-    label: fieldLabel || fieldName,
-    visible: false,
-    align: 'center',
-  }
-}

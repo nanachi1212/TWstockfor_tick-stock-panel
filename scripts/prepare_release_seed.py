@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import sys
 import tempfile
 import urllib.request
@@ -20,7 +19,7 @@ from app.release_privacy import (  # noqa: E402
     audit_release_paths,
     write_privacy_report,
 )
-from app.release_seed import build_release_seed, verify_release_seed  # noqa: E402
+from app.release_seed import build_release_seed, sha256_file, verify_release_seed  # noqa: E402
 from app.taiwan.bootstrap import (  # noqa: E402
     DOWNLOAD_URL,
     EXPECTED_SHA256,
@@ -28,14 +27,6 @@ from app.taiwan.bootstrap import (  # noqa: E402
     resolve_latest_bundle,
     safe_extract_zip,
 )
-
-
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        while chunk := stream.read(1024 * 1024):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def main() -> int:
@@ -64,7 +55,7 @@ def main() -> int:
             except Exception as exc:
                 print(f"latest bundle pointer unavailable ({type(exc).__name__}); using pinned bundle")
             urllib.request.urlretrieve(url, bundle)
-        if _sha256(bundle).lower() != expected.lower():
+        if sha256_file(bundle).lower() != expected.lower():
             raise RuntimeError("public core bundle SHA256 mismatch")
         # The pinned public download predates the current bundle manifest format.
         # Its immutable SHA authenticates the input; safe extraction plus the
