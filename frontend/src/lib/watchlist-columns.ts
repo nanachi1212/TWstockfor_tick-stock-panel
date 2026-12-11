@@ -8,7 +8,6 @@
 import { storage } from '@/lib/storage'
 import {
   buildExtColumnsParam as buildExtColumnsParamBase,
-  createExtColumn as createExtColumnBase,
   mergeColumns as mergeColumnsBase,
   serializeColumns as serializeColumnsBase,
   type ColumnConfig,
@@ -150,14 +149,4 @@ function mergeColumns(saved: ColumnConfig[], defaults: ColumnConfig[]): ColumnCo
 /** 從列設定中提取 ext 列參數，用於後端 enriched 介面 */
 export function buildExtColumnsParam(columns: ColumnConfig[]): string {
   return buildExtColumnsParamBase(columns)
-}
-
-/** 根據 ext schema 資料創建 ext 列設定 */
-export function createExtColumn(
-  configId: string,
-  configLabel: string,
-  fieldName: string,
-  fieldLabel?: string,
-): ColumnConfig {
-  return createExtColumnBase(configId, configLabel, fieldName, fieldLabel)
 }
