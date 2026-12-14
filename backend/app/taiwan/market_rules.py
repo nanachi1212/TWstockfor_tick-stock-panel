@@ -25,6 +25,7 @@ class TaxClass(str, Enum):
     ORDINARY_STOCK = "ordinary_stock"  # 0.3%
     DOMESTIC_ETF = "domestic_etf"      # 0.1%
     BOND_ETF = "bond_etf"              # 0.0% (effective until 2026-12-31)
+    ACTIVE_BOND_ETF = "active_bond_etf"  # 0.1% through 2026-12-31 (not covered by the bond ETF exemption)
     FOREIGN_ETF = "foreign_etf"        # 0.1%
 
 
@@ -100,6 +101,9 @@ class SecuritiesTaxModel:
     domestic_etf_rate: float = 0.001
     foreign_etf_rate: float = 0.001
     bond_etf_rate: float = 0.0
+    # 主動式債券 ETF 不在現行債券 ETF 停徵範圍內，2026 年底前仍課 0.1%。
+    # 修法草案擬自 2027-01-01 起納入停徵；三讀生效前不預先套用，到期後 fail-closed。
+    active_bond_etf_rate: float = 0.001
 
     # Statutory expiry dates from enacted legislation
     day_trade_expiry: date = date(2027, 12, 31)
@@ -127,6 +131,14 @@ class SecuritiesTaxModel:
                     f"Statutory policy for trade_date {trade_date} is unverified by law."
                 )
             return self.bond_etf_rate
+
+        if tax_class == TaxClass.ACTIVE_BOND_ETF:
+            if trade_date is not None and trade_date > self.bond_etf_expiry:
+                raise RegulatoryRuleUnavailableError(
+                    f"Active bond ETF tax treatment after {self.bond_etf_expiry} depends on pending legislation. "
+                    f"Statutory policy for trade_date {trade_date} is unverified by law."
+                )
+            return self.active_bond_etf_rate
 
         if tax_class in (TaxClass.DOMESTIC_ETF, TaxClass.FOREIGN_ETF):
             return self.domestic_etf_rate

@@ -68,6 +68,8 @@ def test_official_etf_directory_keeps_leverage_and_bond_metadata(monkeypatch):
     assert facts("00632R") == ("inverse", "official_metadata", "domestic", -1.0)
     assert facts("00633L") == ("leveraged", "official_metadata", "foreign", 2.0)
     assert facts("00980B") == ("bond", "official_metadata", "foreign", 1.0)
+    # Active bond ETFs are outside the 2026 bond ETF tax exemption.
+    assert MarketProfileBridge.get_tax_class(by_code["00980B"]).value == "active_bond_etf"
     # TWSE: domestic 2X leveraged ETF limit is 10% x 2; foreign-index ETFs have no limit.
     assert MarketProfileBridge.get_price_limit_pct(by_code["00675L"]) == pytest.approx(0.20)
     assert MarketProfileBridge.get_price_limit_pct(by_code["00633L"]) is None

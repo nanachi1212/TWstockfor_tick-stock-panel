@@ -116,6 +116,17 @@ class TestSecuritiesTaxModel:
         with pytest.raises(RegulatoryRuleUnavailableError, match="Bond ETF 0% tax exemption expired"):
             tax_model.get_tax_rate(TaxClass.BOND_ETF, trade_date=post_expiry)
 
+    def test_active_bond_etf_taxed_within_current_window(self):
+        """Active bond ETFs are outside the 2026 bond ETF exemption (0.1%)."""
+        tax_model = SecuritiesTaxModel()
+        assert tax_model.calc_tax(100_000.0, TaxClass.ACTIVE_BOND_ETF, trade_date=date(2026, 12, 31)) == pytest.approx(100.0)
+
+    def test_active_bond_etf_tax_raises_after_window(self):
+        """2027 treatment depends on pending legislation; do not guess."""
+        tax_model = SecuritiesTaxModel()
+        with pytest.raises(RegulatoryRuleUnavailableError, match="Active bond ETF"):
+            tax_model.get_tax_rate(TaxClass.ACTIVE_BOND_ETF, trade_date=date(2027, 1, 4))
+
 
 # ── 3. Lot Model Tests ─────────────────────────────────────────
 
