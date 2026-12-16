@@ -22,7 +22,9 @@ Strictly adheres to:
 from __future__ import annotations
 
 import json
+import logging
 import re
+import time
 from dataclasses import dataclass, replace
 from html import unescape
 from html.parser import HTMLParser
@@ -43,10 +45,38 @@ TWSE_COMPANIES_URL = "https://openapi.twse.com.tw/v1/opendata/t187ap03_L"
 TPEX_COMPANIES_URL = "https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap03_O"
 
 
+logger = logging.getLogger(__name__)
+
+DIRECTORY_MAX_ATTEMPTS = 3
+DIRECTORY_INITIAL_BACKOFF = 2.0
+
+
 def _get_response(url: str, timeout: float) -> httpx.Response:
-    # All directory/ISIN requests reserve the same host slots as daily/live data.
-    with taiwan_client(headers=OFFICIAL_HEADERS, timeout=timeout) as client:
-        return client.get(url)
+    """GET an official directory, retrying a timeout, dropped connection, 429 or 5xx.
+
+    Same retry policy as ``providers.http.fetch_json``: one slow reply from an exchange
+    must not fail the whole security-master refresh (and with it the daily bundle).
+    """
+    backoff = DIRECTORY_INITIAL_BACKOFF
+    for attempt in range(1, DIRECTORY_MAX_ATTEMPTS + 1):
+        try:
+            # All directory/ISIN requests reserve the same host slots as daily/live data.
+            with taiwan_client(headers=OFFICIAL_HEADERS, timeout=timeout) as client:
+                response = client.get(url)
+        except httpx.TransportError as exc:
+            if attempt >= DIRECTORY_MAX_ATTEMPTS:
+                raise
+            logger.warning("%s on %s (attempt %d/%d), retrying in %.1fs",
+                           type(exc).__name__, url, attempt, DIRECTORY_MAX_ATTEMPTS, backoff)
+        else:
+            retryable = response.status_code == 429 or response.status_code >= 500
+            if not retryable or attempt >= DIRECTORY_MAX_ATTEMPTS:
+                return response
+            logger.warning("HTTP %d on %s (attempt %d/%d), retrying in %.1fs",
+                           response.status_code, url, attempt, DIRECTORY_MAX_ATTEMPTS, backoff)
+        time.sleep(backoff)
+        backoff *= 2.0
+    raise AssertionError("unreachable")
 
 
 @dataclass(frozen=True)
