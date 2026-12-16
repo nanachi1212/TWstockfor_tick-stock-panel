@@ -216,3 +216,68 @@ class TestOfficialCompanyDirectoryIndustryNormalization:
         ])
         items = _official_company_directory("TWSE", adapters.TWSE_COMPANIES_URL)
         assert items[0].industry == "未知產業（91）"
+
+
+def _directory_client(monkeypatch, replies):
+    """Serve *replies* in order: an exception instance is raised, anything else is a Response."""
+    calls = []
+    sleeps = []
+
+    def handle(request):
+        calls.append(str(request.url))
+        reply = replies[len(calls) - 1]
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    monkeypatch.setattr(adapters, "taiwan_client", lambda **kwargs: httpx.Client(
+        transport=httpx.MockTransport(handle), timeout=kwargs["timeout"]))
+    monkeypatch.setattr(adapters.time, "sleep", sleeps.append)
+    return calls, sleeps
+
+
+def test_directory_fetch_retries_a_read_timeout(monkeypatch):
+    """One slow TPEx reply (Daily data bundle run on 2026-12-11) must not fail the refresh."""
+    rows = [{"SecuritiesCompanyCode": "8069", "CompanyAbbreviation": "元太"}]
+    calls, sleeps = _directory_client(monkeypatch, [
+        httpx.ReadTimeout("The read operation timed out"),
+        httpx.Response(200, json=rows),
+    ])
+    items = _official_company_directory("TPEX", adapters.TPEX_COMPANIES_URL)
+    assert [i.symbol for i in items] == ["8069.TPEX"]
+    assert len(calls) == 2
+    assert sleeps == [adapters.DIRECTORY_INITIAL_BACKOFF]
+
+
+def test_directory_fetch_retries_5xx_then_gives_up(monkeypatch):
+    calls, sleeps = _directory_client(monkeypatch, [httpx.Response(503)] * 3)
+    try:
+        _official_company_directory("TPEX", adapters.TPEX_COMPANIES_URL)
+    except httpx.HTTPStatusError as exc:
+        assert exc.response.status_code == 503
+    else:
+        raise AssertionError("expected HTTPStatusError")
+    assert len(calls) == adapters.DIRECTORY_MAX_ATTEMPTS
+    assert len(sleeps) == adapters.DIRECTORY_MAX_ATTEMPTS - 1
+
+
+def test_directory_fetch_stops_after_repeated_timeouts(monkeypatch):
+    calls, _ = _directory_client(monkeypatch, [httpx.ReadTimeout("slow")] * 3)
+    try:
+        _official_company_directory("TPEX", adapters.TPEX_COMPANIES_URL)
+    except httpx.ReadTimeout:
+        pass
+    else:
+        raise AssertionError("expected ReadTimeout")
+    assert len(calls) == adapters.DIRECTORY_MAX_ATTEMPTS
+
+
+def test_directory_fetch_does_not_retry_a_404(monkeypatch):
+    calls, sleeps = _directory_client(monkeypatch, [httpx.Response(404)])
+    try:
+        _official_company_directory("TPEX", adapters.TPEX_COMPANIES_URL)
+    except httpx.HTTPStatusError:
+        pass
+    else:
+        raise AssertionError("expected HTTPStatusError")
+    assert len(calls) == 1 and sleeps == []
