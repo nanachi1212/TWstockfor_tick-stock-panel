@@ -47,6 +47,10 @@ TPEX_COMPANIES_URL = "https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap03_O"
 
 logger = logging.getLogger(__name__)
 
+# Official directories are large and only refreshed in the background (daily pipeline,
+# Daily data bundle). The TPEx OpenAPI directory has stalled past 15 s on GitHub runners,
+# so use the same 60 s per-read budget as the other official fetches (fetch_json callers).
+DIRECTORY_TIMEOUT = 60.0
 DIRECTORY_MAX_ATTEMPTS = 3
 DIRECTORY_INITIAL_BACKOFF = 2.0
 
@@ -320,7 +324,7 @@ class TwseInstrumentAdapter:
     def __init__(self, url: str = TWSE_ISIN_URL) -> None:
         self.url = url
 
-    def fetch_live_html(self, timeout: float = 15.0) -> str:
+    def fetch_live_html(self, timeout: float = DIRECTORY_TIMEOUT) -> str:
         response = _get_response(self.url, timeout)
         response.raise_for_status()
         return response.content.decode("cp950", errors="ignore")
@@ -346,7 +350,7 @@ class TpexInstrumentAdapter:
     def __init__(self, url: str = TPEX_ISIN_URL) -> None:
         self.url = url
 
-    def fetch_live_html(self, timeout: float = 15.0) -> str:
+    def fetch_live_html(self, timeout: float = DIRECTORY_TIMEOUT) -> str:
         response = _get_response(self.url, timeout)
         response.raise_for_status()
         return response.content.decode("cp950", errors="ignore")
@@ -373,7 +377,7 @@ class TpexInstrumentAdapter:
         )
 
 
-def _get_json(url: str, timeout: float = 15.0) -> list[dict]:
+def _get_json(url: str, timeout: float = DIRECTORY_TIMEOUT) -> list[dict]:
     response = _get_response(url, timeout)
     response.raise_for_status()
     payload = json.loads(response.content.decode("utf-8-sig"))

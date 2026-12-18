@@ -281,3 +281,19 @@ def test_directory_fetch_does_not_retry_a_404(monkeypatch):
     else:
         raise AssertionError("expected HTTPStatusError")
     assert len(calls) == 1 and sleeps == []
+
+
+def test_directory_fetches_allow_slow_official_replies(monkeypatch):
+    """TPEx OpenAPI stalled past 15 s three times on 2026-12-16; directories get 60 s per read."""
+    timeouts = []
+
+    def client(**kwargs):
+        timeouts.append(kwargs["timeout"])
+        return httpx.Client(transport=httpx.MockTransport(
+            lambda request: httpx.Response(200, json=[
+                {"SecuritiesCompanyCode": "8069", "CompanyAbbreviation": "元太"}])))
+
+    monkeypatch.setattr(adapters, "taiwan_client", client)
+    _official_company_directory("TPEX", adapters.TPEX_COMPANIES_URL)
+    assert adapters.DIRECTORY_TIMEOUT == 60.0
+    assert timeouts == [adapters.DIRECTORY_TIMEOUT]
