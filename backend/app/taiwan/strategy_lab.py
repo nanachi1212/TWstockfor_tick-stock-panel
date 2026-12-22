@@ -254,6 +254,10 @@ class StrategyLabService:
                 state: Status = ("pending" if status == "pending" and failure is None else
                                  "matured" if status == "completed" and raw is not None
                                  and valid_end and failure is None else "unavailable")
+                # Announced before the open as not normally buyable: the forward review leaves it out too.
+                restricted = item is not None and item.entry_restricted
+                if restricted:
+                    state = "unavailable"
                 bm = (finite(getattr(item, f"{prefix}_raw_bm_return_pct", None))
                       if getattr(item, f"{prefix}_bm_status", None) == "completed" else None)
                 bm = bm if state == "matured" else None
@@ -269,7 +273,7 @@ class StrategyLabService:
                     return_pct=raw if state == "matured" else None,
                     benchmark_symbol="0050.TWSE", benchmark_return_pct=bm,
                     excess_pct=raw - bm if raw is not None and bm is not None else None,
-                    reason=failure or (item.status_reasons.get(prefix) if item else None)
+                    reason=failure or (f"進場前已公告：{item.entry_restriction_reason or '限制交易'}，不計入統計" if restricted else None) or (item.status_reasons.get(prefix) if item else None)
                     or ("invalid_matured_outcome" if state == "unavailable" else None),
                     benchmark_reason=None if bm is not None else "benchmark_unavailable",
                     identity=ident, exchange=symbol.split(".")[-1], risk_status=pick.risk_status,

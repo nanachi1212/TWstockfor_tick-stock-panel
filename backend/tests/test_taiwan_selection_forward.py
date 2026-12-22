@@ -1206,6 +1206,22 @@ def test_disposition_announced_after_lock_before_entry_open_is_excluded(tmp_path
     assert "entry_restricted" not in svc.path.read_text(encoding="utf-8")
 
 
+def test_strategy_lab_leaves_out_picks_restricted_before_the_entry_open(tmp_path, monkeypatch):
+    from app.taiwan.strategy_lab import StrategyLabService, summarize
+
+    svc = _restriction_case(tmp_path, monkeypatch, [_disposition("2026-08-03")])
+    lab = StrategyLabService(svc, None)
+    monkeypatch.setattr(StrategyLabService, "_selection_admission", lambda self, snapshot: None)
+    monkeypatch.setattr(StrategyLabService, "_closed_end", staticmethod(lambda *a, **k: True))
+    monkeypatch.setattr(svc, "_forward_batch_fingerprint", lambda *a: ())
+    rows = [row for row in lab._selection_rows(svc.read_snapshots()[0]) if row.horizon == 1]
+    by_symbol = {row.symbol: row for row in rows}
+    assert (by_symbol["8069.TPEX"].status, by_symbol["8069.TPEX"].return_pct) == ("unavailable", None)
+    assert "處置股" in by_symbol["8069.TPEX"].reason
+    stats = summarize(rows, 1)
+    assert (stats.matured, stats.hit_count, stats.average_return_pct) == (1, 0, -1.0)  # +5% pick is not credited
+
+
 def test_disposition_announced_after_entry_open_does_not_mark(tmp_path, monkeypatch):
     late = [_disposition("2026-08-04", published_at="2026-08-04T10:00:00+08:00"),
             _disposition("2026-08-04")]  # same-day, no announcement time: unprovable
