@@ -496,12 +496,13 @@ class TaiwanMarketIntelligenceService:
         by_exchange = MarketExchangeBreakdown(twse=twse_breadth, tpex=tpex_breadth)
         by_instrument = MarketInstrumentBreakdown(stock=stock_breadth, etf=etf_breadth)
 
-        # 4. Institutional Aggregation (NO look-ahead)
+        # 4. Institutional Aggregation (NO look-ahead), over the same stocks and ETFs as the breadth:
+        # the store also holds TPEx warrants, whose hedging flow is not stock demand.
         inst_available = self.inst_store.available_dates()
         inst_as_of = max((d for d in inst_available if d <= expected), default=None)
         inst_df = (
-            self.inst_store.read_range(None, inst_as_of, inst_as_of)
-            if inst_as_of
+            self.inst_store.read_range(symbols, inst_as_of, inst_as_of)
+            if inst_as_of and symbols
             else pl.DataFrame()
         )
         inst_status: MarketDatasetStatus = "unavailable"
