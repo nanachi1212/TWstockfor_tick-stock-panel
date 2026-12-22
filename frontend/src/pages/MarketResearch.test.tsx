@@ -34,7 +34,7 @@ function mount(url = '/market-research') {
 beforeEach(() => {
   vi.mocked(api.marketBreadthValuation).mockResolvedValue({ contract_version: 1, generated_at: '', requested_as_of: '2026-09-30', as_of: null, market: 'composite', sections: 'all', status: 'unavailable', stale: false, history: [], latest: null, valuation: null, warnings: [], usage_scope: 'descriptive_history', strategy_lab_eligible: false })
   vi.mocked(api.taiwanInstitutionalStatistics).mockResolvedValue(snapshot())
-  vi.mocked(api.taiwanIndustryRotation).mockResolvedValue({ date: '2026-09-30', price_semantics: 'raw_close', benchmark: 'active_supported_stocks_equal_weight', delta_definition: 'current-minus-20d-mean', industries: [industry()] })
+  vi.mocked(api.taiwanIndustryRotation).mockResolvedValue({ date: '2026-09-30', price_semantics: 'adjusted_close', benchmark: 'active_supported_stocks_equal_weight', benchmark_coverage_20d: 1, delta_definition: 'current-minus-20d-mean', industries: [industry()] })
 })
 afterEach(() => { vi.clearAllMocks() })
 
@@ -246,6 +246,15 @@ describe('Market research product UI', () => {
     expect(await screen.findByText(/除權息資料未驗證，無法還原價格/)).toBeInTheDocument()
   })
   it('omits incomplete points and keeps RS and percentage-point units separate', () => {
-    expect(rotationPoints([industry(), industry('partial'), industry('unavailable')])).toEqual([{ name: '半導體業', value: [2, 5] }])
+    expect(rotationPoints([industry(), industry('partial'), industry('unavailable')], 1)).toEqual([{ name: '半導體業', value: [2, 5] }])
+  })
+  it('draws an industry whose newest listings have no 20-day return yet, but not a thinly covered one', () => {
+    const covered = (observed: number) => {
+      const rs = metric(0.02, 'partial')
+      return { ...industry(), relative_strength_20d: { ...rs, coverage: { ...rs.coverage, expected_observations: 100, observed_observations: observed } } }
+    }
+    expect(rotationPoints([covered(96), covered(80)], 0.99)).toHaveLength(1)
+    // One exchange's history missing: the market average is not the market's.
+    expect(rotationPoints([covered(100)], 0.55)).toHaveLength(0)
   })
 })

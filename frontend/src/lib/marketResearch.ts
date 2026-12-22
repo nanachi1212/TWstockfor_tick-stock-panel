@@ -60,6 +60,8 @@ export interface IndustryRotationSnapshot {
   date: string
   price_semantics: string
   benchmark: string
+  /** Share of all stocks behind the market average that relative strength subtracts. */
+  benchmark_coverage_20d: number
   delta_definition: string
   industries: IndustryRotationRow[]
 }
@@ -418,8 +420,11 @@ export interface ChipRankingTracking {
   other_definition_days: number
   days: ChipTrackingDay[]
 }
-export function rotationPoints(rows: IndustryRotationRow[]) {
-  return rows.filter(r => r.relative_strength_20d.status === 'available'
+/** Recently listed or suspended stocks have no 20-day return, so the chart asks for most of an industry, not all. */
+export const ROTATION_MIN_COVERAGE = 0.9
+export function rotationPoints(rows: IndustryRotationRow[], benchmarkCoverage: number) {
+  if (benchmarkCoverage < ROTATION_MIN_COVERAGE) return []
+  return rows.filter(r => r.relative_strength_20d.coverage.observed_observations >= ROTATION_MIN_COVERAGE * r.relative_strength_20d.coverage.expected_observations
     && r.turnover_share_delta_pp.status === 'available'
     && r.relative_strength_20d.value !== null && r.turnover_share_delta_pp.value !== null)
     .map(r => ({ name: r.industry, value: [r.relative_strength_20d.value! * 100, r.turnover_share_delta_pp.value!] }))

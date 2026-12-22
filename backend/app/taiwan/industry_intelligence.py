@@ -58,8 +58,10 @@ class IndustryRotationRow(BaseModel):
 
 class IndustryRotationSnapshot(BaseModel):
     date: str
-    price_semantics: str = "raw_close"
+    price_semantics: str = "adjusted_close"
     benchmark: str = "active_supported_stocks_equal_weight"
+    # Share of all stocks whose 20-day return is in the market average that relative strength subtracts.
+    benchmark_coverage_20d: float = 0.0
     delta_definition: str = "(current_turnover_share - mean_daily_turnover_share_20d) * 100"
     industries: list[IndustryRotationRow]
 
@@ -208,6 +210,7 @@ class TaiwanIndustryIntelligenceService:
             ).join(master.select("symbol", "industry"), on="symbol")
         sources = ["taiwan_daily_store:adjusted_close", "TaiwanSecurityMaster:industry"]
         rs: dict[int, dict[str, ResearchMetric]] = {5: {}, 20: {}}
+        benchmark_coverage = 0.0
         for length in (5, 20):
             dates = sessions[-length-1:]
             window = hist.filter(pl.col("date").is_in(dates) & pl.col("close").is_finite() & (pl.col("close") > 0)) if not hist.is_empty() else hist
@@ -218,6 +221,7 @@ class TaiwanIndustryIntelligenceService:
                     (pl.col("close").last() / pl.col("close").first() - 1).alias("return"),
                 ).filter(pl.col("days") == len(dates))
             market_return = float(returns["return"].mean()) if not returns.is_empty() else None
+            benchmark_coverage = returns.height / master.height if master.height else 0.0
             for industry in master["industry"].unique().to_list():
                 expected = master.filter(pl.col("industry") == industry).height
                 subset = returns.filter(pl.col("industry") == industry) if not returns.is_empty() else returns
@@ -231,6 +235,14 @@ class TaiwanIndustryIntelligenceService:
 
         # A missing security/exchange invalidates that day's market denominator.
         amounts = hist.filter(pl.col("amount").is_finite() & (pl.col("amount") >= 0)) if not hist.is_empty() else hist
+        amount_sources = ["taiwan_daily_store:amount_TWD", "TaiwanSecurityMaster:industry"]
+        if not amounts.is_empty():
+            amounts = amounts.select("date", "symbol", "industry", "amount")
+            filled = self._official_amounts(master, sessions).join(
+                amounts.select("date", "symbol"), on=["date", "symbol"], how="anti")
+            if not filled.is_empty():
+                amounts = pl.concat([amounts, filled])
+                amount_sources.append("observed_universe:amount_TWD_or_not_traded")
         market_amounts = amounts.group_by("date").agg(
             pl.col("symbol").n_unique().alias("n"), pl.col("amount").sum().alias("market_amount"),
         ).filter((pl.col("n") == master.height) & (pl.col("market_amount") > 0)) if not amounts.is_empty() else pl.DataFrame()
@@ -245,7 +257,6 @@ class TaiwanIndustryIntelligenceService:
             current = sub.filter(pl.col("date") == target) if not sub.is_empty() else sub
             current_value = float(current["share"][0]) if not current.is_empty() else None
             average = float(sub["share"].mean()) if not sub.is_empty() else None
-            amount_sources = ["taiwan_daily_store:amount_TWD", "TaiwanSecurityMaster:industry"]
             current_metric = research_metric(current_value, "ratio", target, [target], {target} if current_value is not None else set(), expected, expected if current_value is not None else 0, amount_sources)
             average_metric = research_metric(average, "ratio", target, sessions[-20:], observed, expected, len(observed) * expected, amount_sources)
             delta = (current_value - average) * 100 if current_value is not None and average is not None else None
@@ -254,7 +265,27 @@ class TaiwanIndustryIntelligenceService:
                 industry=industry, relative_strength_5d=rs[5][industry], relative_strength_20d=rs[20][industry],
                 turnover_share=current_metric, average_turnover_share_20d=average_metric, turnover_share_delta_pp=delta_metric,
             ))
-        return IndustryRotationSnapshot(date=str(target), industries=rows)
+        return IndustryRotationSnapshot(date=str(target), benchmark_coverage_20d=benchmark_coverage, industries=rows)
+
+    def _official_amounts(self, master: pl.DataFrame, sessions: list[date]) -> pl.DataFrame:
+        """Turnover from the exchange's own full-market snapshot; absent from it means zero.
+
+        Suspended stocks have no price row and new listings reach the daily store late, so
+        without this a handful of them blanks every industry's share.  A day without the
+        exchange's snapshot, or a listed row whose amount is blank, proves nothing and stays missing.
+        """
+        census = self.evidence_store.read_range(None, sessions[0], sessions[-1])
+        published = census.filter(pl.col("date").is_in(sessions)).select("date", "exchange").unique()
+        traded = census.select(
+            "date", (pl.col("raw_code") + "." + pl.col("exchange")).alias("symbol"), "amount",
+            pl.lit(True).alias("listed"))
+        return published.join(
+            master.select("symbol", "industry", pl.col("symbol").str.split(".").list.last().alias("exchange")),
+            on="exchange",
+        ).join(traded, on=["date", "symbol"], how="left").select(
+            "date", "symbol", "industry",
+            pl.when(pl.col("listed").is_null()).then(0.0).otherwise(pl.col("amount")).alias("amount"),
+        ).filter(pl.col("amount").is_finite() & (pl.col("amount") >= 0))
 
     def _resolve_lookback_dates(self, target_date: date) -> tuple[date | None, date | None, date | None]:
         """Resolve previous trading day, 5-session lookback base date, and 20-session lookback base date.
