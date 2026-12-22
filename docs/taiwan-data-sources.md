@@ -411,9 +411,10 @@ ex-date in 2026-05-01..2026-10-15 (227 rows, 94 ETFs) matched a `verified`
 equal to the official amount per unit. Portfolio analytics and chip-ranking
 tracking therefore use `0050.TWSE` from this stream as their benchmark. Limits:
 TPEx ETF rows (`exDailyQ`) were not cross-checked, so ETF holdings stay
-excluded; ETF unit splits are not in `TWTB8U` (the 2025-06 0050 split appears
-only as a five-session trading halt), so consumers treat a missing benchmark
-bar as a gap and never bridge it. `etfDiv` itself remains reference-only.
+excluded. ETF unit splits are not in `TWTB8U`; they come from `TWTCAU`, and TPEx
+par-value changes from `pvChgRslt` (both added 2026-12-23, back to 2015). A
+missing benchmark bar is still a gap unless one of those events explains the
+trading halt. `etfDiv` itself remains reference-only.
 
 ## Current/reference product surface (Phase 6J)
 
@@ -485,7 +486,7 @@ for each status. ETFs are always unsupported for company fundamental factors.
 | `observed_universe/exchange=TWSE/`（含 `_month_verification_TWSE.json`） | 完整歷史／OOS | TWSE `MI_INDEX?type=ALLBUT0999` 歷史逐日 + 月表證據 | 2015-01-05→2026-09-24、3,070 分區（含 8 個週六交易日）、3,214,591 列 | Parquet（zstd） | 109.9 MB | **footer**：`taiwan_trading_day_evidence_v1`（空分區＝休市證據與來源）；不可只複製資料列 | 授權未明；2017-05 前明確不在開放資料集範圍 |
 | `historical_classification/` | 完整歷史／OOS | 由 `MI_INDEX` 類別表 + 官方登錄冊推導 | 478 個首次觀測日、541,615 列 | Parquet | 3.9 MB | **footer**：`taiwan_classification_contract=2`；`classification_source` 逐列記錄證據 | 衍生整理，依其來源；含 ISIN 者授權未明 |
 | `instrument_evidence/` | 完整歷史／OOS | ISIN 上市／未上市、`t187ap03_L`、終止上市公司 | 1,422／1,095／265 列 | Parquet | 0.03 MB | **footer**：來源 URL、SHA-256、取得時間 | `t187ap03_L`、終止上市公司屬 OpenAPI；ISIN 授權未明 |
-| `adj_factor/events.parquet` + `coverage.json` | 完整歷史／OOS | TWT49U、TWTAUU、TWTB8U、exDailyQ、revivt | 2015-01-05→2026-09-25、22,651 事件 | Parquet + JSON | 1.4 MB | `raw_fields`、`source_url`、`retrieved_at`、`status`；`coverage.json` 記錄涵蓋區間 | 站內查詢，授權未明 |
+| `adj_factor/events.parquet` + `coverage.json` | 完整歷史／OOS | TWT49U、TWTAUU、TWTB8U、TWTCAU、exDailyQ、revivt、pvChgRslt、etfSplitRslt、etfRvsRslt | 2015-01-05→2026-12-22、23,104 事件 | Parquet + JSON | 1.4 MB | `raw_fields`、`source_url`、`retrieved_at`、`status`；`coverage.json` 記錄涵蓋區間 | 站內查詢，授權未明 |
 | `observed_universe/exchange=TPEX/` | 選用（Secondary 實驗，Primary 不需要） | TPEx `dailyQuotes` 歷史逐日 | 2015-01-05→2026-09-24、3,070 分區、20,447,936 列 | Parquet（zstd） | 331.9 MB（zip 316.7 MB） | 同 TWSE 的 footer 證據 | 授權未明 |
 | `factors/`（未建立） | 衍生、可重建 | 由上列資料以既有程式計算 | 預估約 270 萬列 | Parquet | 未實測，不配送 | — | — |
 

@@ -51,9 +51,10 @@ def _refresh_after_close_research() -> dict[str, object]:
     try:
         from app.taiwan.corporate_actions import CorporateActionStore
         from app.taiwan.daily_update import resolve_target_latest_trading_date
-        from app.taiwan.quant.primary_oos_runner import _action_snapshot
+        from app.taiwan.quant.primary_oos_runner import _action_snapshot, complete_action_sources
 
         store = CorporateActionStore()
+        complete_action_sources(store)
         target = resolve_target_latest_trading_date()
         coverage = store.read_verified_coverage()
         if coverage is None:

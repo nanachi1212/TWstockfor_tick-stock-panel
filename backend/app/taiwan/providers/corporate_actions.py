@@ -12,6 +12,7 @@ from typing import Any
 import httpx
 
 from app.taiwan.corporate_actions import (
+    SOURCE_EVENT_TYPES,
     SOURCE_EXCHANGE,
     CorporateActionEvent,
     derive_factor,
@@ -25,8 +26,12 @@ SOURCE_URLS = {
     "TWT49U": "https://www.twse.com.tw/rwd/zh/exRight/TWT49U",
     "TWTAUU": "https://www.twse.com.tw/rwd/zh/reducation/TWTAUU",
     "TWTB8U": "https://www.twse.com.tw/rwd/zh/change/TWTB8U",
+    "TWTCAU": "https://www.twse.com.tw/rwd/zh/split/TWTCAU",
     "exDailyQ": "https://www.tpex.org.tw/www/zh-tw/bulletin/exDailyQ",
     "revivt": "https://www.tpex.org.tw/www/zh-tw/bulletin/revivt",
+    "pvChgRslt": "https://www.tpex.org.tw/www/zh-tw/bulletin/pvChgRslt",
+    "etfSplitRslt": "https://www.tpex.org.tw/www/zh-tw/bulletin/etfSplitRslt",
+    "etfRvsRslt": "https://www.tpex.org.tw/www/zh-tw/bulletin/etfRvsRslt",
 }
 DETAIL_URL = "https://www.twse.com.tw/rwd/zh/exRight/TWT49UDetail"
 _FIELDS = {
@@ -34,7 +39,10 @@ _FIELDS = {
     "exDailyQ": ("除權息日期", "代號", "除權息前收盤價", "減除股利參考價"),
     "TWTAUU": ("恢復買賣日期", "股票代號", "停止買賣前收盤價格", "恢復買賣參考價"),
     "TWTB8U": ("恢復買賣日期", "股票代號", "停止買賣前收盤價格", "恢復買賣參考價"),
+    "TWTCAU": ("恢復買賣日期", "ETF代號", "停止買賣前收盤價格", "恢復買賣參考價"),
     "revivt": ("恢復買賣日期", "股票代號", "最後交易日之收盤價格", "減資恢復買賣開始日參考價格"),
+    **dict.fromkeys(("pvChgRslt", "etfSplitRslt", "etfRvsRslt"),
+                    ("恢復買賣日期", "證券代號", "最後交易日之收盤價格", "恢復買賣開始參考價")),
 }
 _CASH_DETAIL = "(每股配發現金股利)除息"
 _FREE_DETAIL = "A. 按普通股股東持股比例每千股無償配股"
@@ -123,9 +131,9 @@ def parse_corporate_actions(
                 raise ValueError("empty security code")
         except ValueError as exc:
             raise CorporateActionSourceError("corporate-action identity schema mismatch") from exc
-        kind = {"TWTAUU": "capital_reduction", "revivt": "capital_reduction",
-                "TWTB8U": "par_change"}.get(source)
-        if kind is None:
+        if len(SOURCE_EVENT_TYPES[source]) == 1:
+            kind = next(iter(SOURCE_EVENT_TYPES[source]))
+        else:
             kind = {"息": "cash_dividend", "權": "stock_dividend", "權息": "stock_dividend",
                     "除息": "cash_dividend", "除權": "stock_dividend", "除權息": "stock_dividend"}.get(
                 str(row.get("權/息", "")).strip(), "unsupported")

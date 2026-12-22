@@ -7,8 +7,8 @@ whose adjustment cannot be verified makes performance unavailable (fail-closed).
 The benchmark is 0050.TWSE from the same daily store, matching selection review.
 Its TWSE cash distributions are in the same verified TWT49U stream (cross-checked
 against the TWSE ETF distribution report, see docs/taiwan-data-sources.md). ETF
-splits have no official event table, so a benchmark bar gap fails closed exactly
-like a holding gap.
+splits are adjusted from the same stream, but the trading halt before one is still
+a bar gap and fails closed exactly like a holding gap.
 """
 from __future__ import annotations
 

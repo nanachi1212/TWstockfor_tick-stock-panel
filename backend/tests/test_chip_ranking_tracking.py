@@ -202,6 +202,26 @@ def test_benchmark_suspension_inside_window_is_not_spanned(tmp_path):
     assert day["picks"][0]["excess_5"] is None
 
 
+@pytest.mark.parametrize(("resume", "missing", "status"), [
+    (date(2026, 10, 12), [date(2026, 10, 8), SESSIONS[4]], "available"),  # halt runs into the resume date
+    (date(2026, 10, 12), [date(2026, 10, 7)], "partial"),  # traded again before the resume date
+    (date(2026, 10, 7), [date(2026, 10, 8)], "partial"),  # gap after trading resumed
+])
+def test_only_the_halt_before_an_official_benchmark_split_is_spanned(tmp_path, resume, missing, status):
+    # Prices in _bars never halve, so the adjusted return must differ from the raw one by exactly the factor.
+    day = resume
+    event = CorporateActionEvent(
+        symbol=BENCHMARK_SYMBOL, exchange="TWSE", effective_date=day, effective_at=event_market_open(day),
+        event_type="par_change", previous_close=203.0, reference_price=101.5, factor=0.5,
+        cash_dividend=None, free_share_ratio=None, reduction_ratio=None, source="TWTCAU", source_url="u",
+        retrieved_at=AFTER_CLOSE, status="verified")
+    t = _tracker(tmp_path, coverage=(*FULL[:2], (event,)), drop={(BENCHMARK_SYMBOL, d) for d in missing})
+    t.freeze({**_snapshot(), "TPEX": []}, recorded_at=AFTER_CLOSE)
+    h5 = t.report()["days"][0]["h5"]
+    assert h5["status"] == status
+    assert h5["benchmark_return"] == (pytest.approx(204 / (200 * 0.5) - 1) if status == "available" else None)
+
+
 def test_summary_ignores_unavailable_benchmark_days_and_other_definitions(tmp_path, monkeypatch):
     monkeypatch.setattr(tracking, "MIN_DAYS", 1)
     t = _tracker(tmp_path, drop={(BENCHMARK_SYMBOL, date(2026, 10, 7))})

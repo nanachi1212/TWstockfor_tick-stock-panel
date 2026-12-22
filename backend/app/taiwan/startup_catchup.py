@@ -120,6 +120,18 @@ def _catchup_official_evidence(app_state: Any) -> dict[str, Any]:
     return {"revenue": revenue.get("status"), "events": event_service.last_status}
 
 
+def _complete_action_sources(app_state: Any) -> str:
+    """升級後新增的官方分割來源: 只補抓那幾個來源, 補齊前還原價會一律停用。"""
+    from app.jobs import daily_pipeline
+    from app.taiwan.corporate_actions import CorporateActionStore
+    from app.taiwan.quant.primary_oos_runner import complete_action_sources
+
+    if not complete_action_sources(CorporateActionStore()):
+        return "current"
+    daily_pipeline.notify_daily_data_updated(app_state)
+    return "completed"
+
+
 def _run(app_state: Any) -> None:
     from app.jobs import daily_pipeline
 
@@ -134,6 +146,12 @@ def _run(app_state: Any) -> None:
     except Exception as exc:
         _LAST["bundle"] = {"status": "error", "reason": type(exc).__name__}
         logger.warning("startup bundle catch-up failed: %s", exc)
+
+    try:
+        _LAST["corporate_action_sources"] = _complete_action_sources(app_state)
+    except Exception as exc:
+        _LAST["corporate_action_sources"] = f"error:{type(exc).__name__}"
+        logger.warning("startup corporate-action source catch-up failed: %s", exc)
 
     try:
         need, reason = needs_catchup()

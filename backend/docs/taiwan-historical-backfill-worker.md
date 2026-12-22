@@ -382,8 +382,10 @@ Primary OOS artifact 的 `provenance.data_health_policy` 固定記錄範圍
 以及所有被排除的未解決代碼與原因（historical instrument subtype lacks authoritative official evidence）。
 
 
-- 五個官方來源（TWT49U、TWTAUU、TWTB8U、exDailyQ、revivt）一次抓完後存入 `CorporateActionStore`，並以
-  `adj_factor/coverage.json` 記錄涵蓋區間；之後只補抓新區間。傳輸中斷（TPEx 常見）最多重試 3 次。
+- 九個官方來源（TWT49U、TWTAUU、TWTB8U、TWTCAU、exDailyQ、revivt、pvChgRslt、etfSplitRslt、etfRvsRslt）
+  一次抓完後存入 `CorporateActionStore`，並以 `adj_factor/coverage.json` 記錄涵蓋區間；之後只補抓新區間。
+  舊標記缺少後來新增的來源時，只對原區間補抓那幾個來源；補齊前讀取端一律視為未驗證。
+  Primary OOS 規格另外固定原本五個來源（後加的四個只涵蓋 ETF 與 TPEx），規格指紋不變。傳輸中斷（TPEx 常見）最多重試 3 次。
 - 22,651 筆事件中，普通股只有 5 筆需要修正契約：權值為負且官方參考價等於前收盤（2812、9935 → 因子 1）、
   詳細頁輸入位數不足但官方參考價落在其顯示精度內（7610）、同一減資的多次公告經濟內容相同（3536、5906）。
   其餘未驗證事件只屬特別股（詳細頁欄位不同）或 TPEx，不影響 Primary。

@@ -4,7 +4,6 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-from app.taiwan.providers.corporate_actions import SOURCE_URLS
 from app.taiwan.quant.data_health import ReadinessThresholds
 from app.taiwan.quant.feature_manifest import FeatureSpec
 from app.taiwan.quant.live_contract import FEATURES, canonical_hash
@@ -12,6 +11,10 @@ from app.taiwan.quant.panel import FACTOR_VERSION
 from app.taiwan.quant.storage import factor_meta
 from app.taiwan.quant.validation.folds import FoldConfig
 from app.taiwan.quant_eligibility import PRIMARY_VERIFIED, EligibilityPolicy
+
+#: Sources that can carry an event of the TWSE ordinary-share universe this spec evaluates.
+#: Pinned: sources added for ETFs or TPEx later must not change the spec fingerprint.
+PRIMARY_ACTION_SOURCES = ("TWT49U", "TWTAUU", "TWTB8U", "exDailyQ", "revivt")
 
 
 @dataclass(frozen=True)
@@ -86,7 +89,7 @@ class PrimaryOosEvaluationSpec:
             },
             "corporate_action_coverage": {
                 "required_status": "verified",
-                "required_sources": sorted(SOURCE_URLS),
+                "required_sources": list(PRIMARY_ACTION_SOURCES),
                 "required_interval": "first admitted feature date through latest observed market date",
             },
             "walk_forward": self.fold_config.describe(),

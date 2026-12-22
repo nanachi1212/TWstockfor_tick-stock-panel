@@ -165,7 +165,8 @@ raw_fields, reason, available_at, availability_policy
 | TWSE 除權息含現增，兩參考價不同 | 必須取 TWT49UDetail 的現金股利與每千股無償配股；重算 `(C-cash)/(1+free)`，截斷後與官方減除股利參考價核對 |
 | TPEx exDailyQ | 直接使用現金股利與每仟股無償配股重算，同樣核對；不使用現增理論除權參考價 |
 | TWSE TWTAUU / TPEx revivt | 官方恢復買賣參考價 / 官方停止買賣前收盤價 |
-| TWSE TWTB8U | 官方恢復買賣參考價 / 官方停止買賣前收盤價 |
+| TWSE TWTB8U（面額變更）、TWTCAU（ETF 分割／反分割） | 官方恢復買賣參考價 / 官方停止買賣前收盤價 |
+| TPEx pvChgRslt（面額變更）、etfSplitRslt、etfRvsRslt（ETF 分割／反分割） | 同上；後兩表 2015 年以來尚無資料列 |
 
 parser 與 `derive_factor()` 分離。TWSE 權息合併事件記為一筆 stock_dividend，
 價格因子已包含現金部分，不拆成兩筆相乘。純現增經明細證明 cash=free=0 時，
@@ -174,7 +175,7 @@ parser 與 `derive_factor()` 分離。TWSE 權息合併事件記為一筆 stock_
 ## 10. Fail-closed 與仍缺證據項目
 
 - 缺 previous_close / reference_price、`-`、尚未定價、非有限數值、非正價格、參考價不符：data_insufficient。
-- 含現增但無明細、unsupported event、TPEx par_change：data_insufficient。
+- 含現增但無明細、unsupported event：data_insufficient。
 - schema / identity mismatch：整批拋出 `CorporateActionSourceError(status=provider_error)`，不接受部分成功。
 - 明細 HTTP 失敗：該事件 provider_error，不退回低精度猜值。
 - ambiguous duplicates、同日跨來源衝突、更正衝突：拒用，不擅自合成。

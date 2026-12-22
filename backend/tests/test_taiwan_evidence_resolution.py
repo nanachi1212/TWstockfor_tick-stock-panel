@@ -496,6 +496,48 @@ def test_factor_panel_refuses_to_append_an_interior_partition_gap(tmp_path: Path
             preflight_reader=_preflight)
 
 
+def test_marker_from_before_a_new_source_pulls_only_that_source_for_its_span(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    import json
+
+    from app.taiwan.corporate_actions import CorporateActionStore
+    from app.taiwan.quant import primary_oos_runner as runner
+
+    every = tuple(sorted(runner.SOURCE_URLS))
+    calls: list[tuple] = []
+
+    def fake_fetch(start, end, *, sources=every):
+        calls.append((start, end, tuple(sources)))
+        return ()
+
+    monkeypatch.setattr(runner, "_fetch_actions", fake_fetch)
+    store = CorporateActionStore(tmp_path)
+    marker = store.path.with_name("coverage.json")
+    assert runner.complete_action_sources(store) is False  # nothing local: never bootstraps history
+    assert calls == []
+    runner._action_snapshot(date(2015, 1, 5), date(2026, 9, 1), store=store)
+    record = json.loads(marker.read_text(encoding="utf-8"))
+    record["sources"].remove("TWTCAU")
+    marker.write_text(json.dumps(record), encoding="utf-8")
+    assert store.read_verified_coverage() is None
+
+    calls.clear()
+    assert runner.complete_action_sources(store) is True
+    assert calls == [(date(2015, 1, 5), date(2026, 9, 1), ("TWTCAU",))]
+    assert store.read_verified_coverage()[:2] == (date(2015, 1, 5), date(2026, 9, 1))
+    assert runner.complete_action_sources(store) is False
+
+    # The daily refresh path upgrades and extends in one call, without shrinking the span.
+    marker.write_text(json.dumps({**json.loads(marker.read_text(encoding="utf-8")),
+                                  "sources": record["sources"]}), encoding="utf-8")
+    calls.clear()
+    runner._action_snapshot(date(2026, 8, 1), date(2026, 9, 2), store=store)
+    assert calls == [(date(2026, 9, 2), date(2026, 9, 2), every),
+                     (date(2015, 1, 5), date(2026, 9, 1), ("TWTCAU",))]
+    assert store.read_verified_coverage()[:2] == (date(2015, 1, 5), date(2026, 9, 2))
+
+
 def test_action_snapshot_reuses_completed_pulls_and_fetches_only_new_tail(
     tmp_path: Path, monkeypatch,
 ) -> None:
