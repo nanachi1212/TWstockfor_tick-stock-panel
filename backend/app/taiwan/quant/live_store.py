@@ -3,6 +3,10 @@
 SQLite transactions serialize concurrent writers across processes. Signals and
 model activations cannot be updated or deleted even through SQL. Outcomes use a
 different database and append observations; conflicting results remain visible.
+
+Snapshots are zlib-compressed canonical JSON: each session is ~23 MB of highly
+repetitive text. Rows written before compression are plain TEXT and stay readable.
+Digests always cover the uncompressed JSON.
 """
 from __future__ import annotations
 
@@ -10,6 +14,7 @@ import json
 import math
 import os
 import sqlite3
+import zlib
 from collections.abc import Callable
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta
@@ -30,6 +35,24 @@ from app.taiwan.quant.live_contract import (
     latest_completed_session,
 )
 from app.taiwan.realtime.calendar import TAIPEI_TZ, taipei_now
+
+#: Upper bound for one decoded snapshot, so a corrupt or crafted row cannot exhaust memory.
+MAX_SNAPSHOT_BYTES = 512 * 1024 * 1024
+
+
+def pack_snapshot(text: str) -> bytes:
+    return zlib.compress(text.encode("utf-8"), 6)
+
+
+def unpack_snapshot(value: str | bytes) -> str:
+    """Decode a stored snapshot; TEXT rows predate compression."""
+    if isinstance(value, str):
+        return value
+    decoder = zlib.decompressobj()
+    data = decoder.decompress(value, MAX_SNAPSHOT_BYTES)
+    if not decoder.eof or decoder.unused_data:
+        raise ValueError("live snapshot is truncated or oversized")
+    return data.decode("utf-8")
 
 
 class LiveConflictError(ValueError):
@@ -99,6 +122,7 @@ class LiveLedger:
                 path = self.root / ("outcomes.sqlite3" if outcomes else "signals.sqlite3")
                 db = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=30)
                 db.row_factory = sqlite3.Row
+                db.create_function("unpack_snapshot", 1, unpack_snapshot, deterministic=True)
                 try:
                     yield db
                 finally:
@@ -108,6 +132,7 @@ class LiveLedger:
             db = sqlite3.connect(self.root / ("outcomes.sqlite3" if outcomes else "signals.sqlite3"),
                                  timeout=30)
             db.row_factory = sqlite3.Row
+            db.create_function("unpack_snapshot", 1, unpack_snapshot, deterministic=True)
             db.execute("PRAGMA foreign_keys=ON")
             if outcomes:
                 db.executescript("""
@@ -231,7 +256,7 @@ class LiveLedger:
         boundary = self._boundary(self.clock())
         if batch.session != self.current_session():
             raise ValueError("live freeze only accepts latest completed session")
-        payload = canonical_json(snapshot)
+        payload = pack_snapshot(canonical_json(snapshot))
         digest = canonical_hash(snapshot)
         conflict = False
         with self._connect() as db:
@@ -269,7 +294,7 @@ class LiveLedger:
             conflicts = db.execute("SELECT digest,recorded_at FROM conflicts WHERE model_key=? AND session=?",
                                    (key, session)).fetchall()
             return {"model_key": key, "session": session, "snapshot_hash": row["digest"],
-                    "frozen_at": row["frozen_at"], "snapshot": json.loads(row["snapshot"]),
+                    "frozen_at": row["frozen_at"], "snapshot": json.loads(unpack_snapshot(row["snapshot"])),
                     "audit_status": "conflict" if conflicts else "ok",
                     "conflicts": [dict(x) for x in conflicts]}
 
@@ -282,12 +307,11 @@ class LiveLedger:
     def list_runs(self, limit: int = 30, *, on_or_before: str | None = None) -> list[dict[str, Any]]:
         # Snapshots are ~20 MB each (features); extract only the fields the
         # projection needs instead of deserializing every snapshot in Python.
+        # One json_extract call with both paths decodes each snapshot once.
         with self._connect() as db:
             rows = [dict(row) for row in db.execute(
                 """SELECT model_key,session,digest AS snapshot_hash,frozen_at,
-                    json_array_length(snapshot,'$.signals') AS signal_count,
-                    json_extract(snapshot,'$.signals') AS signals,
-                    json_extract(snapshot,'$.live_readiness') AS live_readiness,
+                    json_extract(unpack_snapshot(snapshot),'$.signals','$.live_readiness') AS extracted,
                     EXISTS(SELECT 1 FROM conflicts c WHERE c.model_key=runs.model_key
                            AND c.session=runs.session) AS has_conflict
                    FROM runs WHERE (? IS NULL OR session <= ?)
@@ -295,10 +319,11 @@ class LiveLedger:
                 (on_or_before, on_or_before, min(max(limit, 1), 100)))]
         result = []
         for row in rows:
-            snapshot: dict[str, Any] = {"signals": json.loads(row.pop("signals") or "[]")}
-            readiness = row.pop("live_readiness")
+            signals, readiness = json.loads(row.pop("extracted"))
+            snapshot: dict[str, Any] = {"signals": signals or []}
+            row["signal_count"] = len(snapshot["signals"])
             if readiness is not None:
-                snapshot["live_readiness"] = json.loads(readiness)
+                snapshot["live_readiness"] = readiness
             run = {"audit_status": "conflict" if row.pop("has_conflict") else "ok", "snapshot": snapshot}
             projection = self.run_projection(row["model_key"], row["session"], run=run) or {}
             result.append({**row, "audit_status": run["audit_status"],
@@ -379,7 +404,7 @@ class LiveLedger:
         with self._connect(read_only=read_only) as db:
             return [{"model_key": row["model_key"], "session": row["session"],
                      "signals": json.loads(row["signals"])} for row in db.execute(
-                         """SELECT model_key,session,json_extract(snapshot,'$.signals') AS signals
+                         """SELECT model_key,session,json_extract(unpack_snapshot(snapshot),'$.signals') AS signals
                             FROM runs ORDER BY session""")]
 
     def latest_operation(self) -> dict[str, Any] | None:
@@ -390,7 +415,7 @@ class LiveLedger:
     def observe_outcome(self, key: str, session: str, symbol: str, horizon: int,
                         outcome: dict[str, Any]) -> str:
         with self._connect() as db:
-            row = db.execute("""SELECT json_extract(snapshot,'$.signals') FROM runs
+            row = db.execute("""SELECT json_extract(unpack_snapshot(snapshot),'$.signals') FROM runs
                                 WHERE model_key=? AND session=?""", (key, session)).fetchone()
         if horizon not in HORIZONS or row is None or symbol not in {
                 signal["symbol"] for signal in json.loads(row[0])}:

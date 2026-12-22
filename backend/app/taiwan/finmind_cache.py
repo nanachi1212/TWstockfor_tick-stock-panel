@@ -122,7 +122,7 @@ class FinMindCache:
             payload["query_start"] = query_start
         try:
             tmp = path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+            tmp.write_text(json.dumps(payload, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
             tmp.replace(path)
         except Exception as e:
             logger.warning("FinMindCache write failed for %s/%s: %s", dataset, symbol, e)

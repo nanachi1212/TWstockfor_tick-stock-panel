@@ -43,8 +43,9 @@ from app.file_lock import file_lock
 logger = logging.getLogger(__name__)
 
 FORMAT = "twstock-backup"
-BACKUP_VERSION = 1
-SUPPORTED_BACKUP_VERSIONS = frozenset({1})
+# 2: 追蹤紀錄的 live_quant 快照改為壓縮格式, 舊版 App 讀不懂; 其他類別仍輸出 1, 舊版可匯入。
+BACKUP_VERSION = 2
+SUPPORTED_BACKUP_VERSIONS = frozenset({1, 2})
 FILE_EXTENSION = ".twstock-backup"
 
 MAX_ARCHIVE_BYTES = 100 * 1024 * 1024
@@ -172,11 +173,15 @@ def _json_bytes(value: Any) -> bytes:
 
 def _sanitize_file(rel: str, raw: bytes) -> tuple[bytes, int]:
     if rel.endswith(".sqlite3"):
+        from app.taiwan.quant.live_store import unpack_snapshot
+
         with contextlib.closing(sqlite3.connect(":memory:")) as db:
             db.deserialize(raw)
             for table in _SQLITE_COLUMNS[Path(rel).name]:
                 for row in db.execute(f'SELECT * FROM "{table}"'):
-                    if any(isinstance(v, str) and _ABS_PATH.search(v.replace("\\\\", "\\")) for v in row):
+                    # 壓縮的快照要先解開再檢查, 否則本機路徑會藏在 BLOB 裡被匯出。
+                    texts = [unpack_snapshot(v) for v in row if isinstance(v, (str, bytes))]
+                    if any(_ABS_PATH.search(v.replace("\\\\", "\\")) for v in texts):
                         raise TransferError(f"{rel} 含本機路徑, 已停止匯出")
     if rel.endswith(".json"):
         value, n = _strip_paths(json.loads(raw.decode("utf-8")))
@@ -438,6 +443,10 @@ def resolve_categories(preset: str | None, categories: list[str] | None) -> list
     return list(PRESETS[preset])
 
 
+def _exceeds_content_limits(infos: list[zipfile.ZipInfo]) -> bool:
+    return len(infos) > MAX_ENTRIES or sum(i.file_size for i in infos) > MAX_TOTAL_UNCOMPRESSED
+
+
 def build_backup(
     categories: list[str],
     *,
@@ -486,7 +495,7 @@ def build_backup(
     manifest_categories = list(categories) + ([SECRETS_CATEGORY] if include_secrets else [])
     manifest: dict[str, Any] = {
         "format": FORMAT,
-        "backup_version": BACKUP_VERSION,
+        "backup_version": BACKUP_VERSION if "research_tracking" in categories else 1,
         "app_version": _app_version(),
         "created_at": datetime.now(UTC).isoformat(timespec="seconds"),
         # 僅作業系統類型; 不含 hostname / username / 路徑。
@@ -510,6 +519,10 @@ def build_backup(
                 "ai_key_profiles_secrets": _read_json_file(user_dir / "ai_key_profiles_secrets.json", {}),
             }
             zf.writestr("secrets.enc", _encrypt(payload, password or "", _canonical(manifest)))
+        oversized = _exceeds_content_limits(zf.infolist())
+    # 與 parse_backup 相同的上限: 還原不了的備份不可匯出成功。
+    if oversized or buf.tell() > MAX_ARCHIVE_BYTES:
+        raise TransferError("備份內容超過可還原的大小上限, 請取消勾選「排行與 Quant 追蹤紀錄」後再匯出")
     logger.info("device transfer: exported %d files, categories=%s, secrets=%s",
                 len(entries), manifest_categories, include_secrets)
     return buf.getvalue()
@@ -550,6 +563,8 @@ def _validate_entry(category: str, rel: str, data: bytes) -> str | None:
             if "symbol" not in pl.read_parquet_schema(io.BytesIO(data)):
                 return f"{rel}: 欄位結構不符"
         elif rel.endswith(".sqlite3"):
+            from app.taiwan.quant.live_store import unpack_snapshot
+
             with contextlib.closing(sqlite3.connect(":memory:")) as db:
                 db.deserialize(data)
                 if db.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
@@ -561,6 +576,10 @@ def _validate_entry(category: str, rel: str, data: bytes) -> str | None:
                 for table, columns in expected.items():
                     if [row[1] for row in db.execute(f'PRAGMA table_info("{table}")')] != columns.split():
                         return f"{rel}: SQLite 欄位不符"
+                    for row in db.execute(f'SELECT * FROM "{table}"'):
+                        for value in row:
+                            if isinstance(value, bytes):
+                                unpack_snapshot(value)
         else:
             return f"{rel}: 不支援的檔案類型"
     except Exception:  # 任何解析失敗都視為不相容, 不寫入
@@ -577,7 +596,7 @@ def parse_backup(archive: bytes) -> ParsedBackup:
         raise TransferError("不是有效的 .twstock-backup 檔案") from e
     with zf:
         infos = zf.infolist()
-        if len(infos) > MAX_ENTRIES or sum(i.file_size for i in infos) > MAX_TOTAL_UNCOMPRESSED:
+        if _exceeds_content_limits(infos):
             raise TransferError("備份檔內容過大")
         names = {i.filename for i in infos}
         if "manifest.json" not in names:

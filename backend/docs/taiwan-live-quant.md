@@ -85,6 +85,11 @@ Snapshot 保存實際 cutoff、完整 verified/eligible/ranking universe、當�
 features 本身完整保存，raw history 不複製進 ledger。SHA-256 使用 canonical JSON：
 鍵與 record collections 排序、整數/等值浮點數正規化、拒絕 NaN/Infinity，排序由明確 rank 欄位表示。
 
+`runs.snapshot` 與 `conflicts.payload` 以 zlib 壓縮保存（BLOB），digest 仍對未壓縮的 canonical JSON 計算；
+壓縮前的版本寫入的純文字列照常可讀。既有帳本可在關閉 App 後以
+`python -m app.taiwan.quant.compact_live_store --apply` 無損壓縮，原檔保留為 `signals.sqlite3.precompact`。
+壓縮前的版本讀不懂 BLOB：要退回舊版程式前，先執行同一指令加 `--revert --apply` 還原為純文字。
+
 ### Outcome
 
 1D、5D、20D 依實際 exchange trading sessions 成熟，並確認每個 session 都有該標的價格。
