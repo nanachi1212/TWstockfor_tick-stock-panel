@@ -27,6 +27,7 @@ class TaxClass(str, Enum):
     BOND_ETF = "bond_etf"              # 0.0% (effective until 2026-12-31)
     ACTIVE_BOND_ETF = "active_bond_etf"  # 0.1% through 2026-12-31 (not covered by the bond ETF exemption)
     FOREIGN_ETF = "foreign_etf"        # 0.1%
+    DEPOSITARY_RECEIPT = "depositary_receipt"  # 0.1% (台灣存託憑證屬「其他有價證券」, not shares)
 
 
 class PriceLimitClass(str, Enum):
@@ -140,7 +141,7 @@ class SecuritiesTaxModel:
                 )
             return self.active_bond_etf_rate
 
-        if tax_class in (TaxClass.DOMESTIC_ETF, TaxClass.FOREIGN_ETF):
+        if tax_class in (TaxClass.DOMESTIC_ETF, TaxClass.FOREIGN_ETF, TaxClass.DEPOSITARY_RECEIPT):
             return self.domestic_etf_rate
 
         return self.ordinary_stock_rate
@@ -153,11 +154,11 @@ class SecuritiesTaxModel:
         is_day_trade: bool = False,
         trade_date: date | None = None,
     ) -> float:
-        """Calculate transaction tax in TWD (sell-side only)."""
+        """Calculate transaction tax in whole TWD (sell-side only); fractions of a dollar are dropped."""
         if trade_value <= 0:
             return 0.0
         rate = self.get_tax_rate(tax_class=tax_class, is_day_trade=is_day_trade, trade_date=trade_date)
-        return trade_value * rate
+        return float(math.floor(round(trade_value * rate, 6)))
 
 
 # ── 3. Trading Unit (Lot) Model ────────────────────────────────

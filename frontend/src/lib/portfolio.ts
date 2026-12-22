@@ -341,8 +341,10 @@ export function parsePortfolioImport(text: string, defaultDate: string): { rows:
       errors.push(`第 ${index + 1} 列 ${code}：股數或均價不是有效數字`)
       return
     }
-    const fee = costText ? Math.max(0, Math.round((cost - shares * price) * 100) / 100) : 0
-    rows.push({ code, name: nameCode ? nameCell.slice(0, nameCode.index).trim() : nameCell, shares, price, fee, date })
+    const gap = costText ? Math.round((cost - shares * price) * 100) / 100 : 0
+    // 均價四捨五入後乘回股數可能高於總成本；總成本才是實際支出，改由它回推均價，不當成 0 手續費。
+    const exactPrice = gap < 0 && cost > 0 ? cost / shares : price
+    rows.push({ code, name: nameCode ? nameCell.slice(0, nameCode.index).trim() : nameCell, shares, price: exactPrice, fee: Math.max(0, gap), date })
   })
   return { rows, errors, zeroCodes, incomplete, emptySnapshot: zeroCodes.length > 0 && !rows.length && !errors.length && !incomplete }
 }
