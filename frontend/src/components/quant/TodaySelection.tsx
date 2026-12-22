@@ -76,7 +76,8 @@ function useTodayQuantSelectionInternal() {
   })
   const runData = run.data
   const validRun = expectedRun && runData && runData.session === models.data?.expected_session && runData.audit_status === 'ok' ? runData : null
-  const signals = validRun?.snapshot.signals ?? []
+  // 帳本以內容正規化保存，陣列順序不代表名次。
+  const signals = useMemo(() => [...(validRun?.snapshot.signals ?? [])].sort((a, b) => a.rank - b.rank), [validRun])
   const ranking = validRun?.snapshot.ranking ?? []
   const featureMap = useMemo(() => new Map((runData?.snapshot.features ?? []).map(item => [item.symbol, item])), [runData])
   const loading = models.isLoading || runs.isLoading || (!models.isError && !runs.isError && expectedRun && run.isLoading)
