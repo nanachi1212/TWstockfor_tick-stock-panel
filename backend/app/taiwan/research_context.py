@@ -32,6 +32,12 @@ from typing import Any, Literal
 import polars as pl
 from pydantic import BaseModel, Field
 
+from app.taiwan.adjust import adjust_display_history
+from app.taiwan.corporate_actions import (
+    CorporateActionStore,
+    announced_price_limits,
+    apply_ex_day_reference,
+)
 from app.taiwan.daily_store import TaiwanDailyStore
 from app.taiwan.daily_update import (
     DatasetFreshnessStatus,
@@ -352,8 +358,10 @@ class TaiwanStockResearchContextService:
         market_intel_svc: TaiwanMarketIntelligenceService | None = None,
         industry_intel_svc: TaiwanIndustryIntelligenceService | None = None,
         finmind_cache: FinMindCache | None = None,
+        action_store: CorporateActionStore | None = None,
     ) -> None:
         self.calendar = calendar or TaiwanTradingCalendar()
+        self.action_store = action_store or CorporateActionStore()
         self.daily_store = daily_store or TaiwanDailyStore()
         self.inst_store = inst_store or TaiwanInstitutionalStore()
         self.margin_store = margin_store or TaiwanMarginStore()
@@ -432,6 +440,15 @@ class TaiwanStockResearchContextService:
         amt = float(curr_row["amount"][0]) if not curr_row.is_empty() and curr_row["amount"][0] is not None else None
         p_close = float(prev_row["close"][0]) if not prev_row.is_empty() and prev_row["close"][0] is not None else None
 
+        ex_day_events = [e for e in self.action_store.events_for_price_reference(target) if e.symbol == canonical]
+        if p_close is not None and ex_day_events:
+            # On an ex-date the exchange measures the change from its reference price.
+            p_close = apply_ex_day_reference(pl.DataFrame({
+                "symbol": [canonical], "close": [c_price], "prev_close": [p_close],
+                "change_pct": [None], "_max_d": [target],
+            }, schema_overrides={"close": pl.Float64, "change_pct": pl.Float64}), target,
+                ex_day_events)["prev_close"][0]
+
         chg = round(c_price - p_close, 4) if (c_price is not None and p_close is not None) else None
         chg_pct = round((c_price / p_close) - 1.0, 6) if (c_price is not None and p_close is not None and p_close > 0) else None
 
@@ -450,8 +467,12 @@ class TaiwanStockResearchContextService:
         vol_ratio = None
 
         if len(hist_df) >= 2 and c_price is not None:
-            closes = hist_df["close"].drop_nulls().to_list()
-            volumes = hist_df["volume"].drop_nulls().to_list()
+            # Returns, extremes and averages span ex-dates; an unprovable basis leaves them missing.
+            adjusted, unusable = adjust_display_history(hist_df, self.action_store)
+            closes = [] if unusable else adjusted["close"].drop_nulls().to_list()
+            # Volumes before a share-count change are not comparable with today's.
+            volumes = adjusted.filter(
+                pl.col("_share_count_epoch") == pl.col("_share_count_epoch").last())["volume"].drop_nulls().to_list()
 
             if len(closes) >= 6:
                 c_5d_base = closes[-6]
@@ -892,7 +913,9 @@ class TaiwanStockResearchContextService:
         tick_sz = None
 
         if p_close is not None and p_close > 0:
-            if not is_no_lim and limit_pct is not None:
+            if ex_day_events:  # the exchange publishes the day's limits together with the reference price
+                upper_l, lower_l = announced_price_limits(ex_day_events[0]) or (None, None)
+            elif not is_no_lim and limit_pct is not None:
                 upper_l, lower_l = MarketProfileBridge.calc_limits(p_close, inst)
             tick_sz = TickSizeModel.get_tick_size(p_close)
 

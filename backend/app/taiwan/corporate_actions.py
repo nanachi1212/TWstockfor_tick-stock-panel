@@ -435,9 +435,12 @@ class CorporateActionStore:
 
     def events_for_price_reference(self, day: date) -> tuple[CorporateActionEvent, ...]:
         """An incomplete calendar cannot erase already observed, unresolved ex-dates."""
+        return tuple(event for event in self.observed_events() if event.effective_date == day)
+
+    def observed_events(self) -> tuple[CorporateActionEvent, ...]:
+        """Every stored event, whether or not the source coverage is complete."""
         coverage = self.read_verified_coverage()
-        observations = coverage[2] if coverage is not None else self.read()
-        return tuple(event for event in observations if event.effective_date == day)
+        return coverage[2] if coverage is not None else self.read()
 
     def read_verified_coverage(self) -> tuple[date, date, tuple[CorporateActionEvent, ...]] | None:
         """One immutable locally validated snapshot for multi-window consumers.

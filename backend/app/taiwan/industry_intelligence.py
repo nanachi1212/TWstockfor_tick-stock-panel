@@ -25,6 +25,8 @@ from typing import Literal
 import polars as pl
 from pydantic import BaseModel, Field
 
+from app.taiwan.adjust import adjust_display_history
+from app.taiwan.corporate_actions import CorporateActionStore, apply_ex_day_reference
 from app.taiwan.daily_store import TaiwanDailyStore
 from app.taiwan.daily_update import (
     DatasetFreshnessStatus,
@@ -173,8 +175,10 @@ class TaiwanIndustryIntelligenceService:
         calendar: TaiwanTradingCalendar | None = None,
         security_master: TaiwanSecurityMaster | None = None,
         evidence_store: ObservedUniverseStore | None = None,
+        action_store: CorporateActionStore | None = None,
     ) -> None:
         self.calendar = calendar or TaiwanTradingCalendar()
+        self.action_store = action_store or CorporateActionStore()
         self.daily_store = daily_store or TaiwanDailyStore()
         self.inst_store = inst_store or TaiwanInstitutionalStore()
         self.margin_store = margin_store or TaiwanMarginStore()
@@ -184,7 +188,8 @@ class TaiwanIndustryIntelligenceService:
     def get_rotation(self, target_date: date | None = None) -> IndustryRotationSnapshot:
         """Research view with strict session and denominator coverage; no HTTP.
 
-        Raw-close RS follows the existing industry intelligence price contract.
+        Relative strength uses closes adjusted for known corporate actions; a security whose
+        basis cannot be proven counts as a missing observation.
         This is a current-universe view, not a Historical PIT evaluation.
         """
         target = target_date or resolve_target_latest_trading_date(self.calendar, evidence_store=self.evidence_store)
@@ -197,8 +202,11 @@ class TaiwanIndustryIntelligenceService:
         )
         hist = self.daily_store.read_range(master["symbol"].to_list(), sessions[0], target)
         if not hist.is_empty():
-            hist = hist.filter(pl.col("date").is_in(sessions)).join(master.select("symbol", "industry"), on="symbol")
-        sources = ["taiwan_daily_store:raw_close", "TaiwanSecurityMaster:industry"]
+            hist, unusable = adjust_display_history(hist.filter(pl.col("date").is_in(sessions)), self.action_store)
+            hist = hist.with_columns(
+                pl.when(~pl.col("symbol").is_in(list(unusable))).then(pl.col("close")).alias("close")
+            ).join(master.select("symbol", "industry"), on="symbol")
+        sources = ["taiwan_daily_store:adjusted_close", "TaiwanSecurityMaster:industry"]
         rs: dict[int, dict[str, ResearchMetric]] = {5: {}, 20: {}}
         for length in (5, 20):
             dates = sessions[-length-1:]
@@ -320,6 +328,14 @@ class TaiwanIndustryIntelligenceService:
         hist_5d = self.daily_store.read_range(symbols, d_5d, d_5d) if d_5d else pl.DataFrame()
         hist_20d = self.daily_store.read_range(symbols, d_20d, d_20d) if d_20d else pl.DataFrame()
 
+        # Multi-session returns are measured on the target session's price basis.
+        if not curr_daily.is_empty() and not (hist_5d.is_empty() and hist_20d.is_empty()):
+            window, unusable = adjust_display_history(
+                pl.concat([f for f in (hist_20d, hist_5d, curr_daily) if not f.is_empty()],
+                          how="diagonal_relaxed"), self.action_store)
+            window = window.filter(~pl.col("symbol").is_in(list(unusable)))
+            hist_5d, hist_20d = (window.filter(pl.col("date") == day) for day in (d_5d, d_20d))
+
         # Dataset Freshness
         daily_status: DatasetFreshnessStatus = (
             "current" if (daily_as_of and daily_as_of >= target)
@@ -439,6 +455,11 @@ class TaiwanIndustryIntelligenceService:
             .otherwise(None)
             .alias("return_20d"),
         ])
+        # On an ex-date the day's change is measured from the official reference price.
+        base = apply_ex_day_reference(
+            base.rename({"close_prev": "prev_close"}).with_columns(pl.lit(target).alias("_max_d")),
+            target, self.action_store.events_for_price_reference(target),
+        ).drop("_max_d").rename({"prev_close": "close_prev"})
 
         # Total market stock turnover denominator
         market_stock_turnover = float(base["amount"].sum() or 0.0)

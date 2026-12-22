@@ -797,10 +797,9 @@ class TaiwanScreenerService:
         if len(available_dates) < 2:
             return pl.DataFrame(), "unavailable"
 
-        # v1 keeps its existing 35-session window. v2 needs 60 sessions for
-        # the fixed breakout and MA60 observations.
-        lookback = 65 if extended else 35
-        start_d = available_dates[max(0, len(available_dates) - lookback)]
+        # 60 sessions for the breakout and MA60 observations. RSI needs them too: its smoothing
+        # still carries the seed after 35 bars, which moved it by up to 5.8 points.
+        start_d = available_dates[max(0, len(available_dates) - 65)]
         end_d = available_dates[-1]
 
         hist = self._normalize_daily_frame(self.daily_store.read_range(symbols, start_d, end_d))

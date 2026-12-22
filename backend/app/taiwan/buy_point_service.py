@@ -60,7 +60,9 @@ def daily_data(symbol: str) -> tuple[list[dict[str, Any]], str | None]:
     An ex-date inside the window is a price gap, not a pullback: raw highs would report
     a false pullback and put the entry zone and breakout level too high.
     """
-    from app.taiwan.adjust import adjust_indicator_history
+    import polars as pl
+
+    from app.taiwan.adjust import adjust_indicator_history, with_share_count_epoch
     from app.taiwan.corporate_actions import CorporateActionStore
     from app.taiwan.daily_store import TaiwanDailyStore
 
@@ -72,10 +74,14 @@ def daily_data(symbol: str) -> tuple[list[dict[str, Any]], str | None]:
     events = CorporateActionStore().read_verified_window(start, end)
     if events is None:
         return [], None
-    frame, unusable = adjust_indicator_history(
-        frame, [event for event in events if event.symbol == symbol], end)
+    events = [event for event in events if event.symbol == symbol]
+    frame, unusable = adjust_indicator_history(frame, events, end)
     if unusable:
         return [], None
+    # Volumes from before a share-count change cannot be averaged with today's.
+    epoch = pl.col("_share_count_epoch")
+    frame = with_share_count_epoch(frame, events).with_columns(
+        pl.when(epoch == epoch.last()).then(pl.col("volume")).alias("volume")).drop("_share_count_epoch")
     rows: list[dict[str, Any]] = []
     for row in frame.iter_rows(named=True):
         item = dict(row)

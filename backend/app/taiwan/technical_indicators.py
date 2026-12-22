@@ -45,12 +45,17 @@ def wilder_rsi_expr(period: int = 14, close: str = "close", by: str = "symbol") 
     happens to share the name.  Every Taiwan consumer (technical panel,
     screener) must use this expression so one symbol cannot show two RSI
     values depending on which screen you opened.
+
+    A session without a trade has no close. It is skipped, so the move across it
+    counts once, exactly as on a history that holds only the traded sessions.
     """
-    delta = pl.col(close).diff().over(by)
-    gain = pl.when(delta > 0).then(delta).otherwise(0.0)
-    loss = pl.when(delta < 0).then(-delta).otherwise(0.0)
-    avg_gain = gain.ewm_mean(alpha=1.0 / period, adjust=False).over(by)
-    avg_loss = loss.ewm_mean(alpha=1.0 / period, adjust=False).over(by)
+    price = pl.col(close)
+    delta = price - price.forward_fill().shift(1).over(by)
+    traded = price.is_not_null()
+    gain = pl.when(traded).then(pl.when(delta > 0).then(delta).otherwise(0.0))
+    loss = pl.when(traded).then(pl.when(delta < 0).then(-delta).otherwise(0.0))
+    avg_gain = gain.ewm_mean(alpha=1.0 / period, adjust=False, ignore_nulls=True).over(by)
+    avg_loss = loss.ewm_mean(alpha=1.0 / period, adjust=False, ignore_nulls=True).over(by)
     return 100.0 - 100.0 / (
         1.0 + avg_gain / pl.when(avg_loss == 0).then(1e-12).otherwise(avg_loss)
     )
