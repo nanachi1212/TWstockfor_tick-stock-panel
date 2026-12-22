@@ -185,8 +185,14 @@ def test_cold_start_releases_exactly_one_request() -> None:
     """A cold bucket must hand out 1 token, not a full burst-sized bucket."""
     _reset_slots()
     assert taiwan_http.throttle(TWSE_URL, rpm=RPM) == 0.0
+    released = [time.perf_counter()]
     for _ in range(3):
-        assert taiwan_http.throttle(TWSE_URL, rpm=RPM) >= INTERVAL * 0.9
+        assert taiwan_http.throttle(TWSE_URL, rpm=RPM) > 0
+        released.append(time.perf_counter())
+    # Measure the releases, not the requested sleep: a sleep that overruns (up to a clock
+    # tick on Windows) shortens the next request without bringing the releases closer.
+    gaps = [b - a for a, b in pairwise(released)]
+    assert all(gap >= INTERVAL * 0.85 for gap in gaps), gaps
 
 
 def test_thread_pool_first_batch_is_spaced_not_simultaneous() -> None:
