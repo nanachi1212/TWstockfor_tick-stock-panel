@@ -12,6 +12,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app
+from app.taiwan.adjust import adjust_indicator_history
 from app.taiwan.corporate_actions import (
     CorporateActionEvent,
     CorporateActionStore,
@@ -1051,6 +1052,21 @@ def test_screener_withholds_price_indicators_when_an_event_factor_is_unproven(tm
         assert rows["2330.TWSE"][column] is None, column
         assert rows["2454.TWSE"][column] is not None, column
     assert rows["2330.TWSE"]["avg_volume_5d"] == 1_000_000.0
+
+
+def test_adjusted_history_never_mixes_in_the_raw_price_of_a_partial_quote(tmp_path, monkeypatch):
+    # A session with a close but no open must follow the same basis as its neighbours.
+    service, actions = _ex_dividend_screener(tmp_path, monkeypatch)
+    raw = service.daily_store.read_range(["2330.TWSE"], date(2026, 1, 1), date(2026, 8, 7))
+    event, = actions.read_verified_window(raw["date"].min(), raw["date"].max())
+    before = raw.filter(pl.col("date") < event.effective_date)["date"].max()
+    partial = raw.with_columns(
+        pl.when(pl.col("date") == before).then(None).otherwise(pl.col("open")).alias("open"))
+    adjusted, unusable = adjust_indicator_history(partial, [event], raw["date"].max())
+    assert unusable == set() and adjusted.height == raw.height
+    row = adjusted.filter(pl.col("date") == before).row(0, named=True)
+    assert row["open"] is None
+    assert row["close"] == pytest.approx(raw.filter(pl.col("date") == before)["close"][0] * 0.9)
 
 
 def test_halted_symbol_is_not_selected_from_its_last_quote(tmp_path, monkeypatch):

@@ -28,9 +28,8 @@ import polars as pl
 from pydantic import BaseModel, Field
 
 from app.indicators.pipeline import volume_ratio_expr
-from app.taiwan.adjust import adjust_prices_as_of
+from app.taiwan.adjust import adjust_indicator_history, adjust_prices_as_of
 from app.taiwan.corporate_actions import (
-    PRICE_COLUMNS,
     CorporateActionStore,
     apply_ex_day_reference,
     event_market_open,
@@ -145,32 +144,6 @@ def compute_trend_liquidity_v1_indicators(
     return latest, "partial" if adjustment_unverified else "verified", (
         "trend_history" if skipped else None
     )
-
-
-def adjust_indicator_history(
-    hist: pl.DataFrame, events, as_of: date,
-) -> tuple[pl.DataFrame, set[str]]:
-    """PIT-adjust the OHLC of every symbol with an event inside the window.
-
-    Returns the full history and the symbols whose basis cannot be proven; their
-    price indicators must stay unavailable instead of reading an ex-date as a crash.
-    Sessions without a price are kept as they are, so window lengths do not change.
-    """
-    by_symbol: dict[str, list] = {}
-    for event in events:
-        by_symbol.setdefault(event.symbol, []).append(event)
-    affected = pl.col("symbol").is_in(list(by_symbol))
-    parts = [hist.filter(~affected)]
-    unusable: set[str] = set()
-    priced = pl.all_horizontal(pl.col(c).is_finite() & (pl.col(c) > 0) for c in PRICE_COLUMNS).fill_null(False)
-    for (symbol,), rows in hist.filter(affected).partition_by("symbol", as_dict=True).items():
-        adjusted = adjust_prices_as_of(rows.filter(priced), as_of=as_of, events=by_symbol[symbol])
-        if adjusted.status != "verified":
-            unusable.add(symbol)
-            parts.append(rows)
-            continue
-        parts.extend((adjusted.to_frame().select(hist.columns), rows.filter(~priced)))
-    return pl.concat(parts).sort("symbol", "date"), unusable
 
 
 def trend_liquidity_v1_candidates(frame: pl.DataFrame, as_of: date) -> pl.DataFrame:
