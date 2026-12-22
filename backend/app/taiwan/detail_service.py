@@ -26,6 +26,8 @@ from typing import Any
 
 import polars as pl
 
+from app.taiwan.adjust import adjust_display_history
+from app.taiwan.corporate_actions import PRICE_COLUMNS, CorporateActionStore
 from app.taiwan.daily_store import TaiwanDailyStore
 from app.taiwan.detail_models import (
     SectionMeta,
@@ -115,6 +117,7 @@ class TaiwanStockDetailService:
         institutional_store: TaiwanInstitutionalStore | None = None,
         margin_store: TaiwanMarginStore | None = None,
         trading_calendar: TaiwanTradingCalendar | None = None,
+        action_store: CorporateActionStore | None = None,
     ) -> None:
         self.hybrid_provider = hybrid_provider or TaiwanHybridProvider()
         self.institutional_provider = institutional_provider or TaiwanInstitutionalProvider()
@@ -127,6 +130,7 @@ class TaiwanStockDetailService:
         self.institutional_store = institutional_store or TaiwanInstitutionalStore()
         self.margin_store = margin_store or TaiwanMarginStore()
         self.trading_calendar = trading_calendar or TaiwanTradingCalendar()
+        self.action_store = action_store or CorporateActionStore()
         self.security_master = get_security_master()
         self.realtime_service = get_realtime_service()
         self.monitor_engine = get_monitor_engine()
@@ -506,7 +510,15 @@ class TaiwanStockDetailService:
         self, symbol_str: str, history: pl.DataFrame, stale_reason: str | None = None,
     ) -> list[TimeframeVerdict]:
         try:
-            verdicts = build_timeframe_verdicts(history)
+            if history.is_empty():
+                return []
+            priced = history.with_columns(
+                pl.lit(symbol_str).alias("symbol"),
+                pl.col("date").cast(pl.Utf8).str.slice(0, 10).str.to_date(),
+                *(pl.col(c).cast(pl.Float64) for c in PRICE_COLUMNS),
+            )
+            adjusted, unusable = adjust_display_history(priced, self.action_store)
+            verdicts = build_timeframe_verdicts(adjusted, basis_verified=not unusable)
             return [v.model_copy(update={"is_stale": True}) for v in verdicts] if stale_reason else verdicts
         except Exception as e:
             logger.warning("Timeframe verdicts failed for %s: %s", symbol_str, e)

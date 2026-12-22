@@ -96,7 +96,9 @@ def _taiwan_daily_fallback_map(symbols: list[str], daily_store: Any) -> dict[str
     return result
 
 
-def _taiwan_indicator_map(symbols: list[str], daily_store: Any) -> dict[str, dict]:
+def _taiwan_indicator_map(
+    symbols: list[str], daily_store: Any, action_store: Any | None = None,
+) -> dict[str, dict]:
     """一次性批次讀取足夠回看視窗的台股日K, 算出技術指標映射 (symbol -> 指標 dict)。
 
     只讀一次 (最近 150 個可用交易日分區, 足夠 MA60/MACD(12,26,9) 穩定暖機),
@@ -105,7 +107,12 @@ def _taiwan_indicator_map(symbols: list[str], daily_store: Any) -> dict[str, dic
     IO, 不隨 symbol 數量增長 —— 沒有合併成一次讀取, 是刻意的最小改動: 價格
     fallback 的視窗需求(2 個交易日)遠小於指標需求, 合併會讓 fallback 路徑
     平白多掃一個大得多的視窗。
+
+    價格指標用還原價計算, 除權息缺口不會被當成下跌; 還原基準無法驗證的股票
+    價格指標為 None。跨越股數變動的均量同樣為 None。
     """
+    from app.taiwan.adjust import adjust_display_history
+    from app.taiwan.corporate_actions import CorporateActionStore
     from app.taiwan.technical_indicators import compute_taiwan_daily_indicators
 
     available = daily_store.available_dates()
@@ -117,8 +124,13 @@ def _taiwan_indicator_map(symbols: list[str], daily_store: Any) -> dict[str, dic
     if history.is_empty():
         return {}
 
+    history, unusable = adjust_display_history(history, action_store or CorporateActionStore())
     indicators = compute_taiwan_daily_indicators(history)
-    return {row["symbol"]: row for row in indicators.to_dicts()}
+    return {
+        row["symbol"]: ({k: v for k, v in row.items() if k in ("symbol", "vol_ma5", "vol_ma10")}
+                        if row["symbol"] in unusable else row)
+        for row in indicators.to_dicts()
+    }
 
 
 def enrich_taiwan_watchlist_rows(
@@ -127,6 +139,7 @@ def enrich_taiwan_watchlist_rows(
     security_master: Any | None = None,
     realtime_service: Any | None = None,
     daily_store: Any | None = None,
+    action_store: Any | None = None,
 ) -> list[dict]:
     """回傳 canonical Taiwan symbol 的自選股 enriched 列, 欄位對齊舊版 enriched 定義。
 
@@ -161,7 +174,7 @@ def enrich_taiwan_watchlist_rows(
         quote_map = {}
 
     try:
-        indicator_map = _taiwan_indicator_map(symbols, store)
+        indicator_map = _taiwan_indicator_map(symbols, store, action_store)
     except Exception as e:
         # 技術指標計算失敗不該連累價格/漲跌欄位 —— 退化為全部指標 null。
         logger.warning("taiwan watchlist indicator computation failed: %s", e)

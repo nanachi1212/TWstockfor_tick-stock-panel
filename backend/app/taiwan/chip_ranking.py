@@ -21,6 +21,7 @@ from typing import Any
 
 import polars as pl
 
+from app.taiwan.corporate_actions import CorporateActionStore, apply_ex_day_reference
 from app.taiwan.daily_store import TaiwanDailyStore
 from app.taiwan.institutional_statistics import (
     VALID_FLOW_STATUSES,
@@ -62,11 +63,13 @@ class TaiwanChipRankingService:
                  institutional: TaiwanInstitutionalStore | None = None,
                  margin: TaiwanMarginStore | None = None,
                  shareholding: TaiwanShareholdingStore | None = None,
+                 actions: CorporateActionStore | None = None,
                  statistics: TaiwanInstitutionalStatisticsService | None = None) -> None:
         self.daily = daily or TaiwanDailyStore()
         self.institutional = institutional or TaiwanInstitutionalStore()
         self.margin = margin or TaiwanMarginStore()
         self.shareholding = shareholding or TaiwanShareholdingStore()
+        self.actions = actions or CorporateActionStore()
         self.statistics = statistics or TaiwanInstitutionalStatisticsService(self.institutional, self.daily)
 
     def snapshot(self) -> dict[str, Any]:
@@ -101,10 +104,12 @@ class TaiwanChipRankingService:
             pl.col("close").filter(pl.col("date") == target).first().alias("close"),
             pl.col("high").filter(pl.col("date") == target).first().alias("high"),
             pl.col("volume").filter(pl.col("date") == target).first().alias("volume"),
-            # ponytail: raw previous close, so an ex-dividend day understates the gain; adjust if tags look off.
-            pl.col("close").filter(pl.col("date") == sessions[-2]).first().alias("_prev_close"),
+            pl.col("close").filter(pl.col("date") == sessions[-2]).first().alias("prev_close"),
         ).filter(pl.col("_n") == len(sessions)).with_columns(
-            (pl.col("close") / pl.col("_prev_close") - 1).alias("change_pct"))
+            (pl.col("close") / pl.col("prev_close") - 1).alias("change_pct"),
+            pl.lit(target).alias("_max_d"))
+        # On an ex-date the change is measured from the official reference price.
+        prices = apply_ex_day_reference(prices, target, self.actions.events_for_price_reference(target))
 
         flows = self.institutional.read_range(symbols, target, target).filter(
             pl.col("status").is_in(VALID_FLOW_STATUSES) & (pl.col("trade_date") == pl.col("date"))

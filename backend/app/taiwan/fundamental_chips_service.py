@@ -701,6 +701,7 @@ class TaiwanFundamentalChipsService:
             vol = parse_number(r.get("volume")) or 0.0
             if not d or not math.isfinite(vol) or vol <= 0:
                 continue
+            vol *= 1000  # FinMind reports board lots (張); every consumer and threshold uses shares
             day = daily_agg.setdefault(d, {"volume": 0, "fee_sum": 0.0})
             day["volume"] += int(vol)
             try:

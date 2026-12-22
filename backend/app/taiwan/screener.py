@@ -28,7 +28,7 @@ import polars as pl
 from pydantic import BaseModel, Field
 
 from app.indicators.pipeline import volume_ratio_expr
-from app.taiwan.adjust import adjust_indicator_history, adjust_prices_as_of
+from app.taiwan.adjust import adjust_indicator_history, adjust_prices_as_of, with_share_count_epoch
 from app.taiwan.corporate_actions import (
     CorporateActionStore,
     apply_ex_day_reference,
@@ -821,6 +821,12 @@ class TaiwanScreenerService:
         if events is not None:
             hist, unusable = adjust_indicator_history(hist, events, end_d)
             adjustment_status = "partial" if unusable else "verified"
+        hist = with_share_count_epoch(hist, events or ())
+
+        def same_share_count(sessions: int) -> pl.Expr:
+            """Raw volumes must not be compared across a split, stock dividend or reduction."""
+            epoch = pl.col("_share_count_epoch")
+            return epoch == epoch.shift(sessions).over("symbol")
 
         # Compute per-symbol metrics using Polars window functions
         expressions = [
@@ -829,9 +835,9 @@ class TaiwanScreenerService:
             pl.col("close").rolling_mean(20).over("symbol").alias("ma20"),
             (pl.col("close") / pl.col("close").shift(5).over("symbol") - 1.0).alias("momentum_5d"),
             # The single 量比 definition: volume / previous-5-session mean (today excluded).
-            volume_ratio_expr(
+            pl.when(same_share_count(5)).then(volume_ratio_expr(
                 pl.col("volume"), pl.col("volume").shift(1).rolling_mean(5).over("symbol"),
-            ).alias("vol_ratio_5d"),
+            )).alias("vol_ratio_5d"),
             pl.col("volume").rolling_mean(5).over("symbol").alias("avg_volume_5d"),
         ]
         if extended:
@@ -841,7 +847,7 @@ class TaiwanScreenerService:
             expressions.extend([
                 pl.col("close").rolling_mean(60).over("symbol").alias("ma60"),
                 (pl.col("close") / pl.col("close").shift(20).over("symbol") - 1.0).alias("momentum_20d"),
-                (pl.col("volume") / prior_volume_20).alias("vol_ratio_20d"),
+                pl.when(same_share_count(20)).then(pl.col("volume") / prior_volume_20).alias("vol_ratio_20d"),
                 (pl.col("close") / prior_high_20 - 1.0).alias("breakout_20d_strength"),
                 (pl.col("close") / prior_high_60 - 1.0).alias("breakout_60d_strength"),
             ])
@@ -1060,6 +1066,9 @@ class TaiwanScreenerService:
             inst_df = self.institutional_store.read_latest_per_symbol(symbols)
             if not inst_df.is_empty():
                 inst_date = str(inst_df["date"].max())
+                # A symbol absent from the newest session keeps an older row; its figures would
+                # be ranked against the market's newest session as if they were current.
+                inst_df = inst_df.filter(pl.col("date") == pl.col("date").max())
                 # Select fields to join
                 inst_join = inst_df.select([
                     pl.col("symbol"),
@@ -1162,6 +1171,7 @@ class TaiwanScreenerService:
             margin_df = self.margin_store.read_latest_per_symbol(symbols)
             if not margin_df.is_empty():
                 margin_date = str(margin_df["date"].max())
+                margin_df = margin_df.filter(pl.col("date") == pl.col("date").max())
                 margin_join = margin_df.select([
                     pl.col("symbol"),
                     pl.col("margin_balance").cast(pl.Float64, strict=False).alias("margin_balance"),

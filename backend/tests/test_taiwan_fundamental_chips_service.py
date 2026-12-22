@@ -50,7 +50,7 @@ def test_finmind_detail_datasets_use_bounded_start_dates(tmp_path, monkeypatch):
 
     assert financial.latest_eps == 1.25
     assert shareholding.ratio == 12.7
-    assert lending.latest_volume == 3000
+    assert lending.latest_volume == 3_000_000  # 3,000 lots
     assert adapter.calls == [
         ("financial", "2021-09-25", True),
         ("shareholding", "2026-04-02", True),
@@ -150,8 +150,8 @@ def test_valuation_history_selects_saved_observation_when_cache_is_newer(tmp_pat
         {"date": "2026-11-01", "create_time": "2026-11-09", "revenue": 150},
     ], "latest_revenue", "2026-09-01"),
     ("TaiwanStockSecuritiesLending", "get_securities_lending", [
-        {"date": "2026-10-08", "volume": 100, "fee_rate": 1.2},
-        {"date": "2026-11-09", "volume": 400, "fee_rate": 1.5},
+        {"date": "2026-10-08", "volume": 0.1, "fee_rate": 1.2},
+        {"date": "2026-11-09", "volume": 0.4, "fee_rate": 1.5},
     ], "latest_volume", "2026-10-08"),
 ])
 def test_historical_value_and_date_come_from_same_row(tmp_path, dataset, method, rows, field, row_day):
@@ -180,7 +180,7 @@ def test_lending_average_needs_rates_for_all_traded_volume(tmp_path, first_rate,
     cache.set("TaiwanStockSecuritiesLending", "2330.TWSE", rows, data_date="2026-11-17")
     service = TaiwanFundamentalChipsService(cache=cache, finmind_adapter=_Adapter())
     result = service.get_securities_lending("2330.TWSE")
-    assert result.latest_volume == 400
+    assert result.latest_volume == 400_000  # lots -> shares
     assert result.meta.status == "available"
     assert result.avg_fee_rate == average
 
@@ -278,7 +278,7 @@ def test_financial_cache_hit_keeps_original_fetch_time(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize(("method", "fetch", "field", "row_fields"), [
     ("get_foreign_shareholding", "fetch_shareholding", "ratio", {"ForeignInvestmentSharesRatio": 12}),
-    ("get_securities_lending", "fetch_securities_lending", "latest_volume", {"volume": 12, "fee_rate": 1}),
+    ("get_securities_lending", "fetch_securities_lending", "latest_volume", {"volume": 0.012, "fee_rate": 1}),
     ("get_monthly_revenue", "fetch_month_revenue", "latest_revenue", {"revenue": 12}),
 ])
 def test_historical_range_expands_warm_cache(tmp_path, monkeypatch, method, fetch, field, row_fields):

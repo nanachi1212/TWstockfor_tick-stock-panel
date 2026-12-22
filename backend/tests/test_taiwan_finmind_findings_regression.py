@@ -193,12 +193,12 @@ def test_lending_anomaly_standardized_to_surge():
     cache = FinMindCache()
     svc = TaiwanFundamentalChipsService(cache=cache)
 
-    # Baseline 15 days at volume 1000, then 5 days surge to 60000
+    # FinMind reports lots: 15 days at 1 lot, then 5 days at 60 lots (60,000 shares, above the floor)
     rows = []
     for day in range(1, 16):
-        rows.append({"date": f"2026-08-{day:02d}", "volume": 1000, "fee_rate": 2.0})
+        rows.append({"date": f"2026-08-{day:02d}", "volume": 1, "fee_rate": 2.0})
     for day in range(16, 21):
-        rows.append({"date": f"2026-08-{day:02d}", "volume": 60000, "fee_rate": 3.0})
+        rows.append({"date": f"2026-08-{day:02d}", "volume": 60, "fee_rate": 3.0})
 
     # The 20 sample days are the market's sessions: the 5 / 20 windows are trading-day windows.
     lending_data = svc._process_securities_lending(

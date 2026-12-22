@@ -1,9 +1,11 @@
 from datetime import date
+from types import SimpleNamespace
 
 import polars as pl
 import pytest
 
 from app.taiwan.chip_ranking import TaiwanChipRankingService, score_frame
+from app.taiwan.corporate_actions import CorporateActionEvent, event_market_open
 
 
 def _frame(**overrides):
@@ -108,12 +110,22 @@ def test_snapshot_matches_fixed_baseline_and_keeps_missing_metric_none():
             }, schema_overrides={"previous_date": pl.Date, "big_holder_pct_change": pl.Float64})
 
     statistics = Statistics()
+    events = ()
     service = TaiwanChipRankingService(
         daily=Daily(), institutional=Institutional(), margin=Margin(),
         shareholding=Shareholding(), statistics=statistics,
+        actions=SimpleNamespace(events_for_price_reference=lambda day: events),
     )
 
     result = service.snapshot()
+
+    # Same flat closes, but today went ex-dividend from 100 to a 96 reference: that is a 4.17% gain.
+    events = (CorporateActionEvent(
+        symbol="2330.TWSE", exchange="TWSE", effective_date=target, effective_at=event_market_open(target),
+        event_type="capital_reduction", previous_close=100.0, reference_price=96.0, factor=0.96,
+        cash_dividend=None, free_share_ratio=None, reduction_ratio=None, source="TWTAUU", source_url="u",
+        retrieved_at=event_market_open(target), status="verified"),)
+    assert service.snapshot()["TWSE"][0]["change_pct"] == pytest.approx(100 / 96 - 1)
 
     assert result == {
         "date": "2026-10-14",
