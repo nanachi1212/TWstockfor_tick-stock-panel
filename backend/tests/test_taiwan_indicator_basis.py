@@ -59,6 +59,9 @@ def test_split_without_an_official_event_makes_the_symbol_unusable():
     _, unusable = adjust_indicator_history(
         pl.concat([split, crash, halted, listed, late]), (), date(2026, 1, 20))
     assert unusable == {SYMBOL, "3333.TWSE", "5555.TWSE"}
+    # The verdict on one symbol does not depend on what else is in the batch.
+    assert adjust_indicator_history(listed, (), date(2026, 1, 20))[1] == set()
+    assert adjust_indicator_history(late, (), date(2026, 1, 20))[1] == {"5555.TWSE"}
 
 
 def test_watchlist_indicators_do_not_fall_on_an_ex_date():

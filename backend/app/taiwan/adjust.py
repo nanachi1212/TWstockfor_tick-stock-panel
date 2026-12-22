@@ -29,7 +29,9 @@ PROVENANCE_COLUMNS = ("usage_scope", "adjustment_as_of", "adjustment_status")
 #: A one-session close ratio outside [x, 1/x] after adjustment is a missing split, not a move.
 #: 2024-12..2026-12: every unannounced split was <= 0.50 or >= 1.92, every real move within 0.69..1.62.
 UNEXPLAINED_JUMP_RATIO = 0.55
-_NEW_LISTING_ROWS = 5  # no price limit in the first five sessions
+#: A new listing has no price limit for five sessions, and a window cannot tell whether its first
+#: bar is a listing day. The oldest bars weigh least, so no symbol is judged on its first five.
+_NEW_LISTING_ROWS = 5
 
 
 def _as_of(value: date | datetime) -> datetime:
@@ -239,12 +241,10 @@ def adjust_indicator_history(
 
 def _unexplained_jumps(history: pl.DataFrame) -> set[str]:
     """Symbols whose adjusted close still jumps like a split that no source announced."""
-    start = history["date"].min()
     close = pl.when(pl.col("close") > 0).then(pl.col("close"))
     ratio = close / close.forward_fill().shift(1).over("symbol")
     row = pl.int_range(pl.len()).over("symbol")
-    newly_listed = (pl.col("date").min().over("symbol") > start) & (row <= _NEW_LISTING_ROWS)
-    flagged = ((ratio < UNEXPLAINED_JUMP_RATIO) | (ratio > 1 / UNEXPLAINED_JUMP_RATIO)) & ~newly_listed
+    flagged = ((ratio < UNEXPLAINED_JUMP_RATIO) | (ratio > 1 / UNEXPLAINED_JUMP_RATIO)) & (row > _NEW_LISTING_ROWS)
     return set(history.filter(flagged)["symbol"].to_list())
 
 
