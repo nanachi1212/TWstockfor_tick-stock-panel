@@ -12,6 +12,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app
+from app.taiwan.adjust import adjust_indicator_history
 from app.taiwan.corporate_actions import (
     CorporateActionEvent,
     CorporateActionStore,
@@ -972,6 +973,110 @@ def test_trend_preset_uses_verified_pit_close_after_cash_dividend(tmp_path, monk
     assert unavailable.items == []
     assert unavailable.trend_adjustment_status == "unavailable"
     assert "corporate_actions" in unavailable.degraded_sections
+
+
+def _ex_dividend_screener(tmp_path, monkeypatch, *, status="verified", last_quote=None):
+    """65 slowly rising sessions; the third-last one is a 10% ex-dividend day."""
+    sessions = _sessions(date(2026, 8, 3), 65, date(2026, 8, 7))
+    ex_day = sessions[-3]
+    rows = []
+    for index, day in enumerate(sessions):
+        if last_quote is not None and index >= last_quote:
+            continue
+        close = (100.0 + index * 0.2) * (0.9 if day >= ex_day else 1.0)
+        rows.append({"symbol": "2330.TWSE", "date": day, "open": close, "high": close,
+                     "low": close, "close": close, "volume": 1_000_000.0,
+                     "amount": 60_000_000.0, "quote_ts": 0})
+    rows.extend({"symbol": "2454.TWSE", "date": day, "open": 50.0, "high": 50.0, "low": 50.0,
+                 "close": 50.0, "volume": 1_000_000.0, "amount": 60_000_000.0, "quote_ts": 0}
+                for day in sessions)
+    store = TaiwanDailyStore(tmp_path / "daily")
+    store.write_batch(pl.DataFrame(rows))
+    previous = 100.0 + (len(sessions) - 4) * 0.2
+    verified = status == "verified"
+    actions = CorporateActionStore(tmp_path / "adj_factor")
+    actions.save([CorporateActionEvent(
+        symbol="2330.TWSE", exchange="TWSE", effective_date=ex_day,
+        effective_at=event_market_open(ex_day), event_type="cash_dividend",
+        previous_close=previous, reference_price=previous * 0.9, factor=0.9 if verified else None,
+        cash_dividend=None, free_share_ratio=None, reduction_ratio=None,
+        source="TWT49U", source_url="https://www.twse.com.tw/", retrieved_at=_clock(sessions[-1]),
+        status=status, precision_method="official_reference_ratio" if verified else "unresolved",
+    )])
+    actions.path.with_name("coverage.json").write_text(json.dumps({
+        "start": sessions[0].isoformat(), "end": sessions[-1].isoformat(),
+        "sources": sorted(SOURCE_URLS), "events_sha256": actions.snapshot_digest(),
+    }), encoding="utf-8")
+
+    class Risk:
+        def get_cached_regulatory_snapshot(self):
+            return [], "available", _clock(sessions[-1]).isoformat()
+
+        def check_symbol_risk_status(self, symbol, target_date=None, events=None):
+            return {"is_disposition": False, "is_suspended": False}
+
+    monkeypatch.setattr("app.taiwan.events_service.get_event_service", lambda: Risk())
+    return TaiwanScreenerService(daily_store=store, action_store=actions), actions
+
+
+def test_screener_indicators_do_not_read_an_ex_dividend_day_as_a_crash(tmp_path, monkeypatch):
+    service, actions = _ex_dividend_screener(tmp_path, monkeypatch)
+    response = service.run(TaiwanScreenerRequest(preset="breakout_v1"))
+    assert (response.trend_indicator_basis, response.trend_adjustment_status) == ("pit_adjusted", "verified")
+    indicators, status = service._compute_batch_indicators(["2330.TWSE", "2454.TWSE"], extended=True)
+    row = indicators.filter(pl.col("symbol") == "2330.TWSE").row(0, named=True)
+    latest = (100.0 + 64 * 0.2) * 0.9
+    assert status == "verified"
+    assert row["ma20"] == pytest.approx((100.0 + 54.5 * 0.2) * 0.9)
+    assert row["ma60"] == pytest.approx((100.0 + 34.5 * 0.2) * 0.9)
+    assert row["momentum_5d"] == pytest.approx(latest / ((100.0 + 59 * 0.2) * 0.9) - 1)
+    assert row["breakout_60d_strength"] > 0 and row["rsi_14"] > 99
+    # The day change still compares raw consecutive closes outside the ex-date.
+    assert row["prev_close"] == pytest.approx((100.0 + 63 * 0.2) * 0.9)
+
+    # Without verified coverage the raw basis is labelled and cannot be locked.
+    actions.path.with_name("coverage.json").unlink()
+    raw = service.run(TaiwanScreenerRequest(preset="breakout_v1"))
+    assert (raw.trend_indicator_basis, raw.trend_adjustment_status) == ("raw", "unavailable")
+    assert raw.strategy_readiness == "degraded"
+    assert "除權息還原資料未驗證" in raw.strategy_readiness_reasons
+
+
+def test_screener_withholds_price_indicators_when_an_event_factor_is_unproven(tmp_path, monkeypatch):
+    service, _ = _ex_dividend_screener(tmp_path, monkeypatch, status="data_insufficient")
+    indicators, status = service._compute_batch_indicators(["2330.TWSE", "2454.TWSE"], extended=True)
+    rows = {row["symbol"]: row for row in indicators.to_dicts()}
+    assert status == "partial"
+    for column in ("ma5", "ma20", "ma60", "rsi_14", "momentum_5d", "momentum_20d",
+                   "momentum_acceleration", "breakout_20d_strength", "breakout_60d_strength"):
+        assert rows["2330.TWSE"][column] is None, column
+        assert rows["2454.TWSE"][column] is not None, column
+    assert rows["2330.TWSE"]["avg_volume_5d"] == 1_000_000.0
+
+
+def test_adjusted_history_never_mixes_in_the_raw_price_of_a_partial_quote(tmp_path, monkeypatch):
+    # A session with a close but no open must follow the same basis as its neighbours.
+    service, actions = _ex_dividend_screener(tmp_path, monkeypatch)
+    raw = service.daily_store.read_range(["2330.TWSE"], date(2026, 1, 1), date(2026, 12, 31))
+    event, = actions.read_verified_window(raw["date"].min(), raw["date"].max())
+    before = raw.filter(pl.col("date") < event.effective_date)["date"].max()
+    partial = raw.with_columns(
+        pl.when(pl.col("date") == before).then(None).otherwise(pl.col("open")).alias("open"))
+    adjusted, unusable = adjust_indicator_history(partial, [event], raw["date"].max())
+    assert unusable == set() and adjusted.height == raw.height
+    row = adjusted.filter(pl.col("date") == before).row(0, named=True)
+    assert row["open"] is None
+    assert row["close"] == pytest.approx(raw.filter(pl.col("date") == before)["close"][0] * 0.9)
+
+
+def test_halted_symbol_is_not_selected_from_its_last_quote(tmp_path, monkeypatch):
+    # Rising into the halt, so the stale row satisfies every rule except the date.
+    service, _ = _ex_dividend_screener(tmp_path, monkeypatch, last_quote=60)
+    monkeypatch.setattr("app.taiwan.selection_v2.BREAKOUT_VOLUME_RATIO_MIN", 0.5)
+    monkeypatch.setattr("app.taiwan.screener.apply_strategy",
+                        lambda frame, strategy_id, filter_candidates=True: frame)
+    response = service.run(TaiwanScreenerRequest(preset="breakout_v1"))
+    assert [item.symbol for item in response.items] == ["2454.TWSE"]
 
 
 def test_regulatory_cache_read_never_fetches_and_stale_is_unknown(tmp_path, monkeypatch):

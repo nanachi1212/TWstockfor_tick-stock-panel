@@ -364,6 +364,9 @@ def _screener(tmp_path, evidence_store, *, symbols=("2330.TWSE", "2454.TWSE")):
     empty_store.read_range.return_value = pl.DataFrame()
     calendar = MagicMock()
     calendar.next_potential_session.return_value = date(2026, 9, 25)
+    actions = MagicMock()  # verified coverage without any corporate action
+    actions.read_verified_window.return_value = ()
+    actions.events_for_price_reference.return_value = ()
     fm_cache = FinMindCache(tmp_path / "finmind")
     # A conflicting FinMind cache must not influence the official evidence path.
     fm_cache.set("TaiwanStockMonthRevenue", "2454.TWSE", [
@@ -374,6 +377,7 @@ def _screener(tmp_path, evidence_store, *, symbols=("2330.TWSE", "2454.TWSE")):
         security_master=master, daily_store=daily, institutional_store=empty_store,
         margin_store=empty_store, finmind_cache=fm_cache, calendar=calendar,
         census_store=MagicMock(), revenue_evidence_store=evidence_store,
+        action_store=actions,
     ), sessions[-1]
 
 

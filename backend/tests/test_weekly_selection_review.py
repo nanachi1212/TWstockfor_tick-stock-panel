@@ -382,6 +382,8 @@ def test_formal_entry_freezes_original_daily_output(taiwan_data_env, monkeypatch
     monkeypatch.setattr(svc, "_action_coverage_evidence", lambda: {
         "start": day.isoformat(), "end": day.isoformat(), "events_sha256": "fixture", "saved_at": now.isoformat(),
     })
+    # Verified coverage without any corporate action in the indicator window.
+    monkeypatch.setattr(screener.action_store, "read_verified_window", lambda start, end: ())
     monkeypatch.setattr(screener, "_quote_coverage_status", lambda *args: "verified")
     risk = SimpleNamespace(get_cached_regulatory_snapshot=lambda: ([], "available", day.isoformat()),
                            check_symbol_risk_status=lambda *args, **kw: {"is_disposition": False, "is_suspended": False})

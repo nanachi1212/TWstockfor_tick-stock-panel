@@ -28,7 +28,7 @@ import polars as pl
 from pydantic import BaseModel, Field
 
 from app.indicators.pipeline import volume_ratio_expr
-from app.taiwan.adjust import adjust_prices_as_of
+from app.taiwan.adjust import adjust_indicator_history, adjust_prices_as_of
 from app.taiwan.corporate_actions import (
     CorporateActionStore,
     apply_ex_day_reference,
@@ -530,10 +530,10 @@ class TaiwanScreenerService:
             )
 
         # Step 3: Compute batch indicators (needs up to 30 trading days of history)
-        df_indicators = self._compute_batch_indicators(
+        trend_adjustment_status: TrendAdjustmentStatus
+        df_indicators, trend_adjustment_status = self._compute_batch_indicators(
             valid_symbols, extended=req.preset in V2_STRATEGY_IDS
         )
-        trend_adjustment_status: Literal["verified", "partial", "unavailable"] | None = None
         trend_indicators: pl.DataFrame | None = None
         if req.preset == "trend_liquidity_v1":
             trend_indicators, trend_adjustment_status, trend_degraded_section = self._compute_trend_indicators(
@@ -595,7 +595,10 @@ class TaiwanScreenerService:
         readiness_frame = combined
         if req.preset in V2_STRATEGY_IDS:
             readiness_frame = apply_strategy(combined, req.preset, filter_candidates=False)
-            combined = apply_strategy(combined, req.preset)
+            # A halted symbol's last quote is not today's signal.
+            combined = apply_strategy(combined, req.preset).filter(
+                pl.col("date") == latest_daily["date"].max()
+            )
 
         # Step 7: Apply Strongly Typed Filters
         filtered = self._apply_filters(combined, req, degraded)
@@ -682,6 +685,7 @@ class TaiwanScreenerService:
                 risk_source_status=risk_source_status,
                 revenue_evidence_status=revenue_evidence.status if revenue_evidence else None,
                 revenue_mismatch_count=len(revenue_evidence.mismatches) if revenue_evidence else 0,
+                price_adjustment_status=trend_adjustment_status,
             )
 
         if weekly_output is not None and review_frame is not None:
@@ -709,7 +713,7 @@ class TaiwanScreenerService:
             risk_source_status=risk_source_status,
             risk_source_statuses=risk_source_statuses,
             risk_source_as_of=risk_source_as_of,
-            trend_indicator_basis="pit_adjusted" if req.preset == "trend_liquidity_v1" else "raw",
+            trend_indicator_basis="raw" if trend_adjustment_status == "unavailable" else "pit_adjusted",
             trend_adjustment_status=trend_adjustment_status,
             risk_target_date=risk_target_date.isoformat() if risk_target_date else None,
             strategy_id=strategy_id,
@@ -781,11 +785,17 @@ class TaiwanScreenerService:
 
         return df.select(["symbol", "name", "exchange", "instrument_type", "industry"]).unique(subset=["symbol"])
 
-    def _compute_batch_indicators(self, symbols: list[str], *, extended: bool = False) -> pl.DataFrame:
-        """Compute rolling indicators from past daily store records in a single batch."""
+    def _compute_batch_indicators(
+        self, symbols: list[str], *, extended: bool = False,
+    ) -> tuple[pl.DataFrame, TrendAdjustmentStatus]:
+        """Compute rolling indicators from past daily store records in a single batch.
+
+        Price indicators use verified PIT-adjusted prices. Without verified corporate-action
+        coverage they fall back to raw prices and the status says ``unavailable``.
+        """
         available_dates = self.daily_store.available_dates()
         if len(available_dates) < 2:
-            return pl.DataFrame()
+            return pl.DataFrame(), "unavailable"
 
         # v1 keeps its existing 35-session window. v2 needs 60 sessions for
         # the fixed breakout and MA60 observations.
@@ -795,15 +805,25 @@ class TaiwanScreenerService:
 
         hist = self._normalize_daily_frame(self.daily_store.read_range(symbols, start_d, end_d))
         if hist.is_empty():
-            return pl.DataFrame()
+            return pl.DataFrame(), "unavailable"
 
         # Sort symbol ASC, date ASC
         hist = hist.sort(["symbol", "date"])
+        # The day change keeps the raw previous close; the ex-day reference is applied below.
+        day_change = hist.select(
+            "symbol", "date", pl.col("close").alias("_raw_close"),
+            (pl.col("close") / pl.col("close").shift(1).over("symbol") - 1.0).alias("change_pct"),
+            pl.col("close").shift(1).over("symbol").alias("prev_close"),
+        )
+        adjustment_status: TrendAdjustmentStatus = "unavailable"
+        unusable: set[str] = set()
+        events = self.action_store.read_verified_window(start_d, end_d)
+        if events is not None:
+            hist, unusable = adjust_indicator_history(hist, events, end_d)
+            adjustment_status = "partial" if unusable else "verified"
 
         # Compute per-symbol metrics using Polars window functions
         expressions = [
-            (pl.col("close") / pl.col("close").shift(1).over("symbol") - 1.0).alias("change_pct"),
-            pl.col("close").shift(1).over("symbol").alias("prev_close"),
             pl.col("close").rolling_mean(5).over("symbol").alias("ma5"),
             pl.col("close").rolling_mean(10).over("symbol").alias("ma10"),
             pl.col("close").rolling_mean(20).over("symbol").alias("ma20"),
@@ -845,18 +865,27 @@ class TaiwanScreenerService:
         )
 
         # Keep only the latest row per symbol
-        columns = ["symbol", "change_pct", "prev_close", "ma5", "ma10", "ma20", "rsi_14", "momentum_5d", "vol_ratio_5d", "avg_volume_5d"]
+        price_columns = ["ma5", "ma10", "ma20", "rsi_14", "momentum_5d"]
+        volume_columns = ["vol_ratio_5d", "avg_volume_5d"]
         if extended:
-            columns.extend([
-                "ma60", "momentum_20d", "vol_ratio_20d", "momentum_acceleration",
+            price_columns.extend([
+                "ma60", "momentum_20d", "momentum_acceleration",
                 "breakout_20d_strength", "breakout_60d_strength",
             ])
+            volume_columns.append("vol_ratio_20d")
         latest_inds = (
             hist.with_columns(pl.col("date").max().over("symbol").alias("_max_d"))
             .filter(pl.col("date") == pl.col("_max_d"))
-            .select([*columns, "close", "_max_d"])
+            .with_columns(
+                pl.when(pl.col("symbol").is_in(list(unusable))).then(None).otherwise(pl.col(c)).alias(c)
+                for c in price_columns
+            )
+            .select("symbol", "date", *price_columns, *volume_columns, "_max_d")
+            .join(day_change, on=["symbol", "date"], how="left")
+            .rename({"_raw_close": "close"})
         )
-        return self._apply_ex_day_reference(latest_inds, end_d).drop("close", "_max_d")
+        return (self._apply_ex_day_reference(latest_inds, end_d).drop("close", "_max_d", "date"),
+                adjustment_status)
 
     def _apply_ex_day_reference(self, latest: pl.DataFrame, day: date) -> pl.DataFrame:
         """On an ex-dividend/ex-rights day the official reference price replaces the raw previous close.

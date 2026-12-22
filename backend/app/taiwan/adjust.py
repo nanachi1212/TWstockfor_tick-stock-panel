@@ -201,6 +201,35 @@ def adjust_prices_as_of(
                              tuple(sorted(reasons)))
 
 
+def adjust_indicator_history(
+    history: pl.DataFrame, events: Iterable[CorporateActionEvent], as_of: date,
+) -> tuple[pl.DataFrame, set[str]]:
+    """PIT-adjust the OHLC of every symbol with an event inside a multi-symbol window.
+
+    Returns the full history and the symbols whose basis cannot be proven; their
+    price indicators must stay unavailable instead of reading an ex-date as a crash.
+    The factor is computed per session and applied to whatever prices the session
+    has, so a missing field stays missing and window lengths do not change.
+    """
+    by_symbol: dict[str, list[CorporateActionEvent]] = {}
+    for event in events:
+        by_symbol.setdefault(event.symbol, []).append(event)
+    affected = pl.col("symbol").is_in(list(by_symbol))
+    parts = [history.filter(~affected)]
+    unusable: set[str] = set()
+    for (symbol,), rows in history.filter(affected).partition_by("symbol", as_dict=True).items():
+        unit = rows.select("symbol", "date", *(pl.lit(1.0).alias(c) for c in PRICE_COLUMNS))
+        adjusted = adjust_prices_as_of(unit, as_of=as_of, events=by_symbol[symbol])
+        if adjusted.status != "verified":
+            unusable.add(symbol)
+            parts.append(rows)
+            continue
+        factor = adjusted.to_frame().select("date", pl.col("close").alias("_factor"))
+        parts.append(rows.join(factor, on="date", how="inner").with_columns(
+            pl.col(c) * pl.col("_factor") for c in PRICE_COLUMNS).select(history.columns))
+    return pl.concat(parts).sort("symbol", "date"), unusable
+
+
 def adjust_prices_for_presentation(
     history: pl.DataFrame, *, as_of: date | datetime,
     events: Iterable[CorporateActionEvent],
