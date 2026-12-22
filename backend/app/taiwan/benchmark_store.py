@@ -10,7 +10,7 @@ from __future__ import annotations
 import os
 import tempfile
 import threading
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -71,7 +71,10 @@ class TaiwanBenchmarkStore:
         if rows.is_empty():
             return None
         last = rows.row(-1, named=True)
-        prev = rows.row(-2, named=True)["close"] if rows.height > 1 else None
+        previous_row = rows.row(-2, named=True) if rows.height > 1 else None
+        # With sessions missing in between, the difference would be a multi-day move shown as one day's.
+        prev = previous_row["close"] if previous_row and not _session_between(
+            previous_row["date"], last["date"]) else None
         change = last["close"] - prev if prev else None
         return {
             **last,
@@ -141,6 +144,18 @@ class TaiwanBenchmarkStore:
                 else:
                     stats["failed"].append({"symbol": "TAIEX", "error": message})
         return stats
+
+
+def _session_between(previous: date, last: date) -> bool:
+    """Whether a session that is not confirmed closed lies strictly between two stored closes."""
+    gap = [previous + timedelta(days=offset) for offset in range(1, (last - previous).days)]
+    if not gap:
+        return False
+    from app.taiwan.observed_universe import ObservedUniverseStore, is_potential_market_session
+    from app.taiwan.realtime.calendar import TaiwanTradingCalendar
+
+    calendar, observed = TaiwanTradingCalendar(), ObservedUniverseStore()
+    return any(is_potential_market_session(day, calendar, observed) for day in gap)
 
 
 def latest_benchmark(

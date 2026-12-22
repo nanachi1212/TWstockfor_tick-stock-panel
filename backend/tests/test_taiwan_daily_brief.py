@@ -361,6 +361,30 @@ def test_benchmark_lookup_never_returns_a_close_after_the_brief_date(tmp_path: P
     assert store.latest("TAIEX")["close"] == 105.0
 
 
+def test_benchmark_change_is_blank_when_sessions_between_the_closes_are_missing(tmp_path: Path):
+    import polars as pl
+
+    from app.taiwan.benchmark_store import _SCHEMA, TaiwanBenchmarkStore
+
+    store = TaiwanBenchmarkStore(tmp_path / "benchmark_index.parquet")
+    # Fri 10/16, then Thu 10/22 with three sessions missing; Fri 10/23 follows directly.
+    days = [date(2026, 10, 16), date(2026, 10, 22), date(2026, 10, 23)]
+    store.write(pl.DataFrame({
+        **{name: [None] * 3 for name in _SCHEMA},
+        "symbol": ["TPEX_INDEX"] * 3, "date": days, "close": [100.0, 110.0, 111.0],
+    }, schema=_SCHEMA))
+    gap = store.latest("TPEX_INDEX", on_or_before=days[1])
+    assert (gap["close"], gap["previous_close"], gap["change"], gap["change_pct"]) == (110.0, None, None, None)
+    assert store.latest("TPEX_INDEX")["change"] == 1.0
+
+    # A plain weekend is not a missing session.
+    store.write(pl.DataFrame({
+        **{name: [None] for name in _SCHEMA},
+        "symbol": ["TPEX_INDEX"], "date": [date(2026, 10, 19)], "close": [101.0],
+    }, schema=_SCHEMA))
+    assert store.latest("TPEX_INDEX", on_or_before=date(2026, 10, 19))["change"] == 1.0
+
+
 def test_quant_metadata_comes_from_the_frozen_run(mock_daily_brief_service: TaiwanDailyBriefService):
     snapshot = {
         "model": {"model_id": "tw-eod-momentum", "version": "v0"},

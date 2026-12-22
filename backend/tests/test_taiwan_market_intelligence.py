@@ -316,7 +316,9 @@ def test_aggregate_partitions_match_the_dates_marked_current(monkeypatch):
 
     mock_daily = MagicMock()
     mock_daily.available_dates.return_value = [daily_day]
-    mock_daily.read_range.return_value = pl.DataFrame()
+    mock_daily.read_range.return_value = pl.DataFrame({
+        "symbol": ["A.TWSE"], "date": [daily_day], "close": [10.0], "volume": [1000.0], "amount": [10000.0],
+    })
 
     mock_inst = MagicMock()
     mock_inst.available_dates.return_value = [expected]
@@ -346,10 +348,11 @@ def test_aggregate_partitions_match_the_dates_marked_current(monkeypatch):
 
     assert snapshot.trade_date == daily_day.isoformat()
     assert snapshot.institutional.trade_date == expected.isoformat()
-    assert snapshot.institutional.status == "current"
+    # The day fell back to a date without an official census: the sum covers only known members.
+    assert snapshot.institutional.status == "partial"
     assert snapshot.margin.trade_date == expected.isoformat()
     assert snapshot.margin.status == "current"
-    mock_inst.read_range.assert_called_once_with(None, expected, expected)
+    mock_inst.read_range.assert_called_once_with(["A.TWSE"], expected, expected)
     mock_margin.read_range.assert_called_once_with(None, expected, expected)
 
 
@@ -420,12 +423,39 @@ def test_empty_historical_daily_snapshot_never_uses_future_freshness(partition_o
     assert snapshot.data_quality.overall_status == "partial"
 
 
+def test_market_institutional_totals_cover_stocks_and_etfs_only(tmp_path, monkeypatch):
+    from app.taiwan.institutional_store import TaiwanInstitutionalStore
+
+    day = date(2026, 11, 17)
+    monkeypatch.setattr("app.taiwan.market_intelligence.resolve_target_latest_trading_date", lambda _: day)
+    store = TaiwanInstitutionalStore(tmp_path / "institutional")
+    symbols = ["2330.TWSE", "0050.TWSE", "730001.TPEX"]  # the last one is a warrant
+    store.write_batch(pl.DataFrame({
+        "symbol": symbols, "date": [day] * 3, "trade_date": [day] * 3,
+        "foreign_net": [1000.0, 200.0, 5.0], "investment_trust_net": [10.0, 0.0, 0.0],
+        "dealer_net": [-100.0, 50.0, -9000.0],
+    }))
+    daily, margin, master = (MagicMock() for _ in range(3))
+    daily.available_dates.return_value = margin.available_dates.return_value = []
+    daily.read_range.return_value = pl.DataFrame()
+    master.to_dataframe.return_value = pl.DataFrame({
+        "symbol": symbols, "exchange": ["TWSE", "TWSE", "TPEX"],
+        "instrument_type": ["stock", "etf", "warrant"], "listing_status": ["active"] * 3,
+    })
+    inst = TaiwanMarketIntelligenceService(daily, store, margin, security_master=master).get_snapshot(day).institutional
+    assert (inst.row_count, inst.foreign_net, inst.dealer_net, inst.total_net) == (2, 1200.0, -50.0, 1160.0)
+
+
 def test_incomplete_market_flows_keep_nulls_and_real_zero_distinct(monkeypatch):
     day = date(2026, 11, 17)
     monkeypatch.setattr("app.taiwan.market_intelligence.resolve_target_latest_trading_date", lambda _: day)
     daily, inst, margin, master = (MagicMock() for _ in range(4))
     daily.available_dates.return_value = []
-    daily.read_range.return_value = master.to_dataframe.return_value = pl.DataFrame()
+    daily.read_range.return_value = pl.DataFrame()
+    master.to_dataframe.return_value = pl.DataFrame({
+        "symbol": ["A.TWSE", "B.TPEX"], "exchange": ["TWSE", "TPEX"],
+        "instrument_type": ["stock", "etf"], "listing_status": ["active", "active"],
+    })
     inst.available_dates.return_value = margin.available_dates.return_value = [day]
     inst.read_range.return_value = pl.DataFrame({
         "foreign_net": [None, 100], "investment_trust_net": [30, -30], "dealer_net": [-5, 0],

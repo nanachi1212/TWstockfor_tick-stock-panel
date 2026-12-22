@@ -141,7 +141,8 @@ class FinMindCache:
             path = self.cache_dir / dataset / f"{symbol}.json"
             try:
                 stat = path.stat()
-                signature = (stat.st_mtime_ns, stat.st_size)
+                # Every write replaces the file, so the inode separates same-size writes within one clock tick.
+                signature = (stat.st_mtime_ns, stat.st_size, stat.st_ino)
                 memo = self._meta_memo.get(path)
                 if memo is not None and memo[0] == signature:
                     item, stamp = dict(memo[1]), memo[2]

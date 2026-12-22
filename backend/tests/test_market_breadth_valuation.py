@@ -1,4 +1,5 @@
 import json
+import os
 from collections import Counter
 from dataclasses import replace
 from datetime import date, datetime, timedelta
@@ -518,6 +519,8 @@ def test_verified_coverage_process_reuse_invalidation_and_deletion(tmp_path):
         assert list(pool.map(lambda _: CorporateActionStore(tmp_path).read_verified_coverage(), range(8))) == [expected] * 8
     payload["end"] = "2026-09-30"
     marker.write_text(json.dumps(payload), encoding="utf8")
+    # A same-size rewrite within one Windows clock tick keeps the old timestamp; real updates are far apart.
+    os.utime(marker, ns=(marker.stat().st_atime_ns, marker.stat().st_mtime_ns + 1_000_000_000))
     assert store.read_verified_coverage()[1] == date(2026, 9, 30)
     # Changed observations with an old digest cannot use the previous snapshot.
     frame = pl.read_parquet(store.path)

@@ -496,12 +496,13 @@ class TaiwanMarketIntelligenceService:
         by_exchange = MarketExchangeBreakdown(twse=twse_breadth, tpex=tpex_breadth)
         by_instrument = MarketInstrumentBreakdown(stock=stock_breadth, etf=etf_breadth)
 
-        # 4. Institutional Aggregation (NO look-ahead)
+        # 4. Institutional Aggregation (NO look-ahead), over the same stocks and ETFs as the breadth:
+        # the store also holds TPEx warrants, whose hedging flow is not stock demand.
         inst_available = self.inst_store.available_dates()
         inst_as_of = max((d for d in inst_available if d <= expected), default=None)
         inst_df = (
-            self.inst_store.read_range(None, inst_as_of, inst_as_of)
-            if inst_as_of
+            self.inst_store.read_range(symbols, inst_as_of, inst_as_of)
+            if inst_as_of and symbols
             else pl.DataFrame()
         )
         inst_status: MarketDatasetStatus = "unavailable"
@@ -511,6 +512,8 @@ class TaiwanMarketIntelligenceService:
             it_net = _complete_sum(inst_df, "investment_trust_net")
             d_net = _complete_sum(inst_df, "dealer_net")
             inst_status = _aggregate_status(inst_as_of, expected, f_net, it_net, d_net)
+            if inst_status == "current" and universe_status != "verified":
+                inst_status = "partial"  # an incomplete stock/ETF list leaves some flows out of the sum
             tot_net = f_net + it_net + d_net if f_net is not None and it_net is not None and d_net is not None else None
             inst_agg = InstitutionalMarketAggregate(
                 trade_date=str(inst_as_of),
