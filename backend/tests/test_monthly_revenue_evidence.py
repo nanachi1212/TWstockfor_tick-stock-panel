@@ -17,10 +17,12 @@ from app.taiwan.monthly_revenue_evidence import (
     MonthlyRevenueEvidenceStore,
     RevenuePageSchemaError,
     decode_page,
+    due_period,
     expected_page_keys,
     page_url,
     parse_revenue_page,
     refresh_monthly_revenue_evidence,
+    shift_period,
     window_periods,
 )
 from app.taiwan.providers.taiwan_values import TAIPEI
@@ -249,7 +251,9 @@ def test_refresh_is_market_batched_incremental_and_records_failures(tmp_path):
     failing = page_url("TPEX", "1", "2026-08")
     client = _Client(fail={failing})
     summary = refresh_monthly_revenue_evidence(store, now=now, client=client)
-    assert len(client.urls) == 2 * 2 * 6  # boards x issuer kinds x window months
+    assert len(client.urls) == 2 * 2 * (6 + 9)  # boards x issuer kinds x (window + history) months
+    window_urls = {page_url(m, k, p) for m, k, p in expected_page_keys(now)}
+    assert set(client.urls[:24]) == window_urls  # the screener's window comes first
     assert summary["failed"] == 1 and summary["status"] == "partial"
     failed = [r for r in store.fetches() if r["status"] == "error"]
     assert [r["source_url"] for r in failed] == [failing]
@@ -257,13 +261,21 @@ def test_refresh_is_market_batched_incremental_and_records_failures(tmp_path):
     again = _Client()
     second = refresh_monthly_revenue_evidence(store, now=now + timedelta(hours=1), client=again)
     assert again.urls == [failing]  # only the page without a fresh success
-    assert second["skipped_fresh"] == 23 and second["status"] == "available"
+    assert second["skipped_fresh"] == 59 and second["status"] == "available"
 
     # The ledger is read once per run, not once per page.
     reads = MagicMock(wraps=store.fetches)
     store.fetches = reads
     third = refresh_monthly_revenue_evidence(store, now=now + timedelta(hours=2), client=_Client())
-    assert third["skipped_fresh"] == 24 and reads.call_count == 1
+    assert third["skipped_fresh"] == 60 and reads.call_count == 1
+
+    # Next day only the window is read again; closed months wait for the monthly pass.
+    next_day = _Client()
+    refresh_monthly_revenue_evidence(store, now=now + timedelta(days=1), client=next_day)
+    assert set(next_day.urls) == window_urls
+    next_month = _Client()
+    refresh_monthly_revenue_evidence(store, now=now + timedelta(days=31), client=next_month)
+    assert len(next_month.urls) == 60
 
 
 def test_refresh_gives_up_when_the_network_is_unreachable(tmp_path):
@@ -291,6 +303,108 @@ def test_month_end_refresh_covers_next_month_cutoff(tmp_path, monkeypatch):
     assert evidence.status == "available", evidence.missing_pages
     assert evidence.first_observed_at == now.isoformat()
     assert evidence.latest_observed_at == now.isoformat()
+
+
+# ── 24-month history for revenue factors ────────────────────────────────
+
+
+def _history_page(period: str, rows: list[tuple[str, str, str, str]]) -> bytes:
+    """Rows are (code, name, revenue, year-ago revenue)."""
+    page = _page(period, [(code, name, cur, "1") for code, name, cur, _ in rows])
+    for code, name, cur, year_ago in rows:
+        page = page.replace(f"<td>{code}</td><td>{name}</td><td>{cur}</td><td>1</td><td>1</td>",
+                            f"<td>{code}</td><td>{name}</td><td>{cur}</td><td>1</td><td>{year_ago}</td>")
+    return page.encode("utf-8")
+
+
+def _seed_history(store, due: str, at: datetime, *, skip=None, run_id="h1"):
+    for market in ("TWSE", "TPEX"):
+        for kind in ("0", "1"):
+            for back in range(12):
+                period = shift_period(due, back)
+                if (market, kind, period) == skip:
+                    continue
+                rows = [("2330", "台積電", f"{1200 - back}", f"{1000 - back}")] if (market, kind) == ("TWSE", "0") \
+                    else [("9999", "填充", "1", "-")]
+                raw = _history_page(period, rows)
+                store.record_fetch(run_id=run_id, market=market, kind=kind, period=period, retrieved_at=at,
+                                   status="available", raw=raw, page=parse_revenue_page(decode_page(raw), period=period))
+
+
+@pytest.mark.parametrize(("day", "due"), [
+    (date(2026, 9, 12), "2026-07"), (date(2026, 9, 13), "2026-08"), (date(2026, 1, 5), "2025-11"),
+])
+def test_due_period_waits_for_every_issuer_to_file(day, due):
+    assert due_period(day) == due
+
+
+def test_history_joins_own_pages_with_the_year_ago_column(tmp_path):
+    store = MonthlyRevenueEvidenceStore(tmp_path)
+    _seed_history(store, "2026-08", T0)
+    history = store.history_as_of(CUTOFF)
+    assert (history.status, history.due_period) == ("available", "2026-08")
+    months = history.values["2330"]
+    assert len(months) == 24
+    assert (months["2026-08"], months["2025-09"]) == (1200, 1189)  # own pages
+    assert (months["2025-08"], months["2024-09"]) == (1000, 989)  # year-ago column
+    assert set(history.values["9999"]) == {shift_period("2026-08", back) for back in range(12)}
+    assert history.digest == store.history_as_of(CUTOFF).digest
+
+
+def test_history_follows_an_issuer_across_boards_and_drops_contradictions(tmp_path):
+    store = MonthlyRevenueEvidenceStore(tmp_path)
+    _seed_history(store, "2026-08", T0)
+    moved = [("6666", "轉上市", "70", "60")]
+    for market, period, rows in (("TPEX", "2026-07", moved), ("TWSE", "2026-08", moved),
+                                 ("TPEX", "2026-08", [("2330", "台積電", "1", "1")])):
+        raw = _history_page(period, rows)
+        store.record_fetch(run_id="h2", market=market, kind="1", period=period, retrieved_at=T0 + timedelta(hours=1),
+                           status="available", raw=raw, page=parse_revenue_page(decode_page(raw), period=period))
+    values = store.history_as_of(CUTOFF).values
+    assert values["6666"] == {"2026-07": 70, "2025-07": 60, "2026-08": 70, "2025-08": 60}
+    assert "2330" not in values
+
+
+def test_history_never_uses_later_or_pre_deadline_pages(tmp_path):
+    store = MonthlyRevenueEvidenceStore(tmp_path)
+    _seed_history(store, "2026-08", T0)
+    assert store.history_as_of(T0).status == "incomplete"  # observed at, not before, the cutoff
+
+    early = MonthlyRevenueEvidenceStore(tmp_path / "early")
+    _seed_history(early, "2026-08", datetime(2026, 9, 10, 20, 0, tzinfo=TAIPEI))
+    history = early.history_as_of(CUTOFF)
+    assert history.status == "incomplete"
+    assert set(history.missing_pages) == {f"{m}/{k}/2026-08" for m in ("TWSE", "TPEX") for k in ("0", "1")}
+
+
+def test_history_with_one_missing_page_is_incomplete(tmp_path):
+    store = MonthlyRevenueEvidenceStore(tmp_path)
+    _seed_history(store, "2026-08", T0, skip=("TPEX", "1", "2026-01"))
+    history = store.history_as_of(CUTOFF)
+    assert (history.status, history.missing_pages) == ("incomplete", ["TPEX/1/2026-01"])
+    assert history.values == {}
+
+
+def test_pages_read_before_the_year_ago_column_are_fetched_again(tmp_path):
+    store = MonthlyRevenueEvidenceStore(tmp_path)
+    now = datetime(2026, 9, 21, 20, 0, tzinfo=TAIPEI)
+    refresh_monthly_revenue_evidence(store, now=now, client=_Client())
+    ledger = store.ledger.read_text(encoding="utf-8").replace(', "rows_version": 2', "")
+    store.ledger.write_text(ledger, encoding="utf-8")
+    assert store.history_as_of(CUTOFF).status == "incomplete"
+    again = _Client()
+    refresh_monthly_revenue_evidence(store, now=now + timedelta(minutes=5), client=again)
+    assert len(again.urls) == 60
+    assert store.history_as_of(CUTOFF).status == "available"
+
+
+def test_history_pages_do_not_change_the_screener_window(tmp_path):
+    store = MonthlyRevenueEvidenceStore(tmp_path)
+    _seed(store)
+    before = store.evidence_as_of(CUTOFF)
+    _record(store, "2026-03", [("2330", "台積電", "5", "4")], T0 + timedelta(hours=1), run_id="h")
+    after = store.evidence_as_of(CUTOFF)
+    assert (after.digest, after.rows_by_symbol) == (before.digest, before.rows_by_symbol)
 
 
 # ── strategy definitions and screener integration ───────────────────────

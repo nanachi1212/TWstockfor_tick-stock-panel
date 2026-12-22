@@ -278,6 +278,18 @@ The selection strategies use an observation ledger instead
 - YoY uses each month's own page value, not the `去年當月營收` column, because
   the latter is a restated comparable figure (2026-08: 25 of 992 TWSE issuers
   differ from their 2025-08 page value, e.g. 2608).
+- 24-month history (`history_as_of(cutoff)`, input for revenue factors): the same
+  update flow also keeps the nine months between the window's two halves, so
+  thirteen consecutive month pages are on hand. Closed months are read again only
+  every 30 days (36 extra pages a month after the first pass). The result covers
+  the 24 months ending at the latest month due: month M counts from the 13th of
+  M+1, three days after the filing deadline, and only a page read after that
+  deadline is accepted. The latest 12 months come from their own pages; the 12
+  before them come from the `去年當月營收` column of those pages, so they are the
+  issuer's restated comparable figures. One missing page makes the whole history
+  `incomplete`. Values are keyed by issuer code because an issuer that moves from
+  TPEx to TWSE leaves its older months on the other board. These pages never enter
+  `evidence_as_of`, so strategy results do not change.
 - FinMind is not used for strategy revenue. The detail page and general
   screener filters keep their existing FinMind cache path.
 
