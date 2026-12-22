@@ -125,6 +125,9 @@ class MarketProfileBridge:
                     return TaxClass.ACTIVE_BOND_ETF
                 return TaxClass.BOND_ETF
             return TaxClass.DOMESTIC_ETF
+        # 91xx is the official code block of Taiwan Depositary Receipts, listed as "…-DR".
+        if instrument.code.startswith("91") and instrument.name.strip().upper().endswith("-DR"):
+            return TaxClass.DEPOSITARY_RECEIPT
         return TaxClass.ORDINARY_STOCK
 
     @classmethod

@@ -195,6 +195,13 @@ describe('parsePortfolioImport', () => {
       expect(parsePortfolioImport(text, '2026-10-09').emptySnapshot, text).toBe(false)
     }
   })
+  it('keeps the broker total cost when a rounded average price would exceed it', () => {
+    // 3,000 股 × 33.34 = 100,020，但實際投資成本是 100,010。
+    const { rows } = parsePortfolioImport('代號\t股數\t均價\t總成本\n2330\t3000\t33.34\t100010', '2026-11-18')
+    expect(rows[0].fee).toBe(0)
+    expect(rows[0].shares * rows[0].price + rows[0].fee).toBeCloseTo(100010, 6)
+  })
+
   it('parses broker-style rows, skips headers and closed positions, derives fee from total cost', () => {
     const text = [
       '代號,名稱,股數,均價,總成本,日期',

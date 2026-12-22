@@ -92,6 +92,28 @@ class TestSecuritiesTaxModel:
         tax_model = SecuritiesTaxModel()
         assert tax_model.calc_tax(100_000.0, TaxClass.DOMESTIC_ETF) == 100.0
 
+    def test_depositary_receipt_is_taxed_like_other_securities_not_shares(self):
+        from app.taiwan.universe.models import MarketProfileBridge, TaiwanInstrument
+
+        def instrument(code: str, name: str) -> TaiwanInstrument:
+            return TaiwanInstrument(
+                symbol=f"{code}.TWSE", code=code, exchange="TWSE", name=name, instrument_type="stock",
+                listing_status="active", listing_date=None, isin=None, industry=None, cfi_code=None,
+                raw_category="股票", is_supported=True, source="TWSE_ISIN", updated_at="")
+
+        tax_model = SecuritiesTaxModel()
+        receipt = MarketProfileBridge.get_tax_class(instrument("910322", "康師傅-DR"))
+        assert receipt == TaxClass.DEPOSITARY_RECEIPT
+        assert tax_model.calc_tax(100_000.0, receipt) == 100.0
+        assert MarketProfileBridge.get_tax_class(instrument("2330", "台積電")) == TaxClass.ORDINARY_STOCK
+        assert MarketProfileBridge.get_tax_class(instrument("9110", "越南控")) == TaxClass.ORDINARY_STOCK
+
+    def test_tax_drops_fractions_of_a_dollar_without_float_error(self):
+        tax_model = SecuritiesTaxModel()
+        assert tax_model.calc_tax(6_600.0) == 19.0  # 19.8
+        assert tax_model.calc_tax(33_000.0) == 99.0  # 33000 * 0.003 is not exact in binary
+        assert all(tax_model.calc_tax(float(value * 1000)) == value * 3 for value in range(1, 5000))
+
     def test_day_trade_reduced_tax_within_enacted_window(self):
         tax_model = SecuritiesTaxModel()
         trade_date = date(2026, 8, 28)
