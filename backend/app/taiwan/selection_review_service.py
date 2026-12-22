@@ -29,7 +29,11 @@ import polars as pl
 
 from app.config import settings
 from app.taiwan.adjust import adjust_prices_as_of
-from app.taiwan.corporate_actions import CorporateActionStore, event_market_open
+from app.taiwan.corporate_actions import (
+    CorporateActionEvent,
+    CorporateActionStore,
+    event_market_open,
+)
 from app.taiwan.daily_store import TaiwanDailyStore
 from app.taiwan.observed_universe import ObservedUniverseStore
 from app.taiwan.providers.taiwan_values import market_close
@@ -1314,23 +1318,29 @@ class TaiwanSelectionReviewService:
         prices_5d = self._get_close_prices(all_symbols, d_5d) if d_5d else {}
         prices_20d = self._get_close_prices(all_symbols, d_20d) if d_20d else {}
 
+        # Returns are measured on the exit session's price basis; an ex-date is not a loss.
+        horizon_end = max((d for d in (d_1d, d_5d, d_20d) if d), default=as_of_dt)
+        events_by_symbol: dict[str, list[CorporateActionEvent]] = {}
+        for event in self.action_store.observed_events():
+            if event.symbol in all_symbols and as_of_dt < event.effective_date <= horizon_end:
+                events_by_symbol.setdefault(event.symbol, []).append(event)
+
+        def realized(symbol: str, entry: float | None, end: date | None, prices: dict[str, float]) -> float | None:
+            if end is None or symbol not in prices:
+                return None
+            return self._reference_close_return(symbol, as_of_dt, end, entry, {"close": prices[symbol]},
+                                                events_by_symbol.get(symbol, ()))
+
         # Benchmark returns
         bm_entry = prices_entry.get(DEFAULT_BENCHMARK_SYMBOL)
-        bm_ret_1d: float | None = None
-        bm_ret_5d: float | None = None
-        bm_ret_20d: float | None = None
         bm_raw_returns: dict[int, float] = {}
 
-        if bm_entry and bm_entry > 0:
-            if d_1d and DEFAULT_BENCHMARK_SYMBOL in prices_1d:
-                bm_raw_returns[1] = (prices_1d[DEFAULT_BENCHMARK_SYMBOL] - bm_entry) / bm_entry * 100.0
-                bm_ret_1d = round(bm_raw_returns[1], 2)
-            if d_5d and DEFAULT_BENCHMARK_SYMBOL in prices_5d:
-                bm_raw_returns[5] = (prices_5d[DEFAULT_BENCHMARK_SYMBOL] - bm_entry) / bm_entry * 100.0
-                bm_ret_5d = round(bm_raw_returns[5], 2)
-            if d_20d and DEFAULT_BENCHMARK_SYMBOL in prices_20d:
-                bm_raw_returns[20] = (prices_20d[DEFAULT_BENCHMARK_SYMBOL] - bm_entry) / bm_entry * 100.0
-                bm_ret_20d = round(bm_raw_returns[20], 2)
+        for horizon, end, prices in ((1, d_1d, prices_1d), (5, d_5d, prices_5d), (20, d_20d, prices_20d)):
+            value = realized(DEFAULT_BENCHMARK_SYMBOL, bm_entry, end, prices)
+            if value is not None:
+                bm_raw_returns[horizon] = value
+        bm_ret_1d, bm_ret_5d, bm_ret_20d = (
+            round(bm_raw_returns[h], 2) if h in bm_raw_returns else None for h in (1, 5, 20))
 
         evaluated_items: list[HorizonReviewItem] = []
         ret_5d_list: list[float] = []
@@ -1346,12 +1356,11 @@ class TaiwanSelectionReviewService:
             # 1D
             h1_price: float | None = None
             h1_ret: float | None = None
-            h1_raw: float | None = None
             h1_status: HorizonStatus = missing_state(1, d_1d)
             h1_excess: float | None = None
-            if d_1d is not None and item.symbol in prices_1d and entry_p > 0:
+            h1_raw = realized(item.symbol, entry_p, d_1d, prices_1d)
+            if h1_raw is not None:
                 h1_price = prices_1d[item.symbol]
-                h1_raw = (h1_price - entry_p) / entry_p * 100.0
                 h1_ret = round(h1_raw, 2)
                 h1_status = "completed"
                 if bm_ret_1d is not None:
@@ -1360,12 +1369,11 @@ class TaiwanSelectionReviewService:
             # 5D
             h5_price: float | None = None
             h5_ret: float | None = None
-            h5_raw: float | None = None
             h5_status: HorizonStatus = missing_state(5, d_5d)
             h5_excess: float | None = None
-            if d_5d is not None and item.symbol in prices_5d and entry_p > 0:
+            h5_raw = realized(item.symbol, entry_p, d_5d, prices_5d)
+            if h5_raw is not None:
                 h5_price = prices_5d[item.symbol]
-                h5_raw = (h5_price - entry_p) / entry_p * 100.0
                 h5_ret = round(h5_raw, 2)
                 h5_status = "completed"
                 ret_5d_list.append(h5_raw)
@@ -1376,12 +1384,11 @@ class TaiwanSelectionReviewService:
             # 20D
             h20_price: float | None = None
             h20_ret: float | None = None
-            h20_raw: float | None = None
             h20_status: HorizonStatus = missing_state(20, d_20d)
             h20_excess: float | None = None
-            if d_20d is not None and item.symbol in prices_20d and entry_p > 0:
+            h20_raw = realized(item.symbol, entry_p, d_20d, prices_20d)
+            if h20_raw is not None:
                 h20_price = prices_20d[item.symbol]
-                h20_raw = (h20_price - entry_p) / entry_p * 100.0
                 h20_ret = round(h20_raw, 2)
                 h20_status = "completed"
                 ret_20d_list.append(h20_raw)

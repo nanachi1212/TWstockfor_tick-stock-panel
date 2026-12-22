@@ -265,14 +265,14 @@ def adjust_display_history(
 ) -> tuple[pl.DataFrame, set[str]]:
     """Indicator history on the newest bar's price basis, for display next to a live quote.
 
-    Without verified coverage back to the first bar the raw prices are returned, as before.
+    Incomplete coverage cannot erase an already observed ex-date, so every known event is
+    applied even while a source is still missing; an unknown one stays a visible price gap.
     An ex-date after the coverage end (today, before the nightly update) is not adjusted yet.
     """
-    coverage = store.read_verified_coverage()
+    if history.is_empty():
+        return with_share_count_epoch(history, ()), set()
     first, last = history["date"].min(), history["date"].max()
-    if coverage is None or coverage[0] > first:
-        return history, set()
-    events = [e for e in coverage[2] if first < e.effective_date <= last]
+    events = [e for e in store.observed_events() if first < e.effective_date <= last]
     adjusted, unusable = adjust_indicator_history(history, events, last)
     return with_share_count_epoch(adjusted, events), unusable
 

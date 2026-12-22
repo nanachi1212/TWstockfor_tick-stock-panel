@@ -1,6 +1,7 @@
 """Indicators must share one price and share-count basis with the quote they are shown beside."""
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import date, timedelta
 from types import SimpleNamespace
 
@@ -12,10 +13,14 @@ from app.taiwan.adjust import (
     adjust_indicator_history,
     with_share_count_epoch,
 )
-from app.taiwan.corporate_actions import CorporateActionEvent, event_market_open
+from app.taiwan.corporate_actions import (
+    CorporateActionEvent,
+    CorporateActionStore,
+    event_market_open,
+)
 from app.taiwan.detail_service import TaiwanStockDetailService
 from app.taiwan.screener import TaiwanScreenerService
-from app.taiwan.watchlist_enrichment import _taiwan_indicator_map
+from app.taiwan.watchlist_enrichment import _taiwan_daily_fallback_map, _taiwan_indicator_map
 
 START = date(2026, 1, 1)
 SYMBOL = "1111.TWSE"
@@ -41,7 +46,13 @@ def _history(closes: list[float], symbol: str = SYMBOL, start: date = START) -> 
 
 
 def _store(*events, start: date = START, end: date = date(2026, 12, 31)):
-    return SimpleNamespace(read_verified_coverage=lambda: (start, end, tuple(events)))
+    return SimpleNamespace(read_verified_coverage=lambda: (start, end, tuple(events)),
+                           observed_events=lambda: tuple(events))
+
+
+def _price_store(event):
+    event = replace(event, raw_fields='{"除權息參考價": "90"}')
+    return SimpleNamespace(events_for_price_reference=lambda day: (event,), observed_events=lambda: (event,))
 
 
 def _daily_store(history: pl.DataFrame):
@@ -72,9 +83,28 @@ def test_watchlist_indicators_do_not_fall_on_an_ex_date():
     assert row["momentum_5d"] == pytest.approx(0.0) and row["macd_dif"] == pytest.approx(0.0)
     assert row["vol_ma5"] == 1000.0
 
-    raw = _taiwan_indicator_map([SYMBOL], _daily_store(history),
-                                SimpleNamespace(read_verified_coverage=lambda: None))[SYMBOL]
-    assert raw["ma20"] == pytest.approx(97.5)  # no local evidence: unchanged raw basis
+    raw = _taiwan_indicator_map([SYMBOL], _daily_store(history), _store())[SYMBOL]
+    assert raw["ma20"] == pytest.approx(97.5)  # nothing observed: unchanged raw basis
+
+
+def test_a_missing_source_does_not_erase_known_ex_dates(tmp_path):
+    ex = START + timedelta(days=65)
+    store = CorporateActionStore(tmp_path)
+    store.save([_event(ex)])
+    assert store.read_verified_coverage() is None  # no coverage marker yet
+    history = _history([100.0] * 65 + [90.0] * 5)
+    row = _taiwan_indicator_map([SYMBOL], _daily_store(history), store)[SYMBOL]
+    assert row["ma20"] == pytest.approx(90.0) and row["momentum_5d"] == pytest.approx(0.0)
+
+
+def test_daily_fallback_measures_an_ex_date_from_the_reference_price():
+    history = _history([100.0, 100.0, 91.0])
+    day = START + timedelta(days=2)
+    store = SimpleNamespace(latest_date=lambda: day, read_range=lambda symbols, start, end: history)
+    row = _taiwan_daily_fallback_map([SYMBOL], store, _price_store(_event(day)))[SYMBOL]
+    assert row["prev_close"] == 90.0 and row["change_pct"] == pytest.approx(100 / 90)
+    unknown = _taiwan_daily_fallback_map([SYMBOL], store, _price_store(_event(day, status="data_insufficient")))[SYMBOL]
+    assert unknown["prev_close"] is None and unknown["change_pct"] is None
 
 
 def test_watchlist_withholds_what_an_unproven_or_share_changing_event_breaks():
@@ -99,13 +129,13 @@ def test_share_count_epoch_counts_only_share_changing_events():
     assert with_share_count_epoch(history, ())["_share_count_epoch"].to_list() == [0] * 12
 
 
-def test_display_history_needs_coverage_from_the_first_bar():
+def test_display_history_applies_known_events_before_the_coverage_start():
     history = _history([100.0] * 5 + [90.0] * 5)
     event = _event(START + timedelta(days=5))
     adjusted, _ = adjust_display_history(history, _store(event))
     assert adjusted["close"].to_list() == pytest.approx([90.0] * 10)
     late, unusable = adjust_display_history(history, _store(event, start=START + timedelta(days=1)))
-    assert late["close"].to_list() == history["close"].to_list() and unusable == set()
+    assert late["close"].to_list() == pytest.approx([90.0] * 10) and unusable == set()
 
 
 def test_timeframe_verdicts_ignore_the_dividend_gap():

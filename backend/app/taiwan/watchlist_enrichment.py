@@ -58,7 +58,9 @@ def _to_fraction_pct(value: Any) -> float | None:
     return value / 100.0
 
 
-def _taiwan_daily_fallback_map(symbols: list[str], daily_store: Any) -> dict[str, dict]:
+def _taiwan_daily_fallback_map(
+    symbols: list[str], daily_store: Any, action_store: Any | None = None,
+) -> dict[str, dict]:
     """一次性批次讀取最近視窗的台股日K, 算出「最新收盤 + 前收盤 + 漲跌」映射。
 
     只讀一次 (最近 14 個日曆天的分區, 足夠跨過連假拿到 >= 2 個交易日), 不對每個
@@ -66,6 +68,8 @@ def _taiwan_daily_fallback_map(symbols: list[str], daily_store: Any) -> dict[str
     TaiwanRealtimeService.get_quotes(..., daily_kline_fallback_fn=...), 該函式
     對每個 symbol 只是一次 dict.get, 沒有額外 IO。
     """
+    from app.taiwan.corporate_actions import CorporateActionStore, apply_ex_day_reference
+
     latest = daily_store.latest_date()
     if latest is None:
         return {}
@@ -80,8 +84,13 @@ def _taiwan_daily_fallback_map(symbols: list[str], daily_store: Any) -> dict[str
     latest_rows = (
         df.with_columns(pl.col("date").max().over("symbol").alias("_max_date"))
         .filter(pl.col("date") == pl.col("_max_date"))
-        .drop("_max_date")
+        .with_columns(pl.lit(None, pl.Float64).alias("change_pct"))
+        .rename({"_max_date": "_max_d"})
     )
+    # 除權息日的漲跌以交易所公告的參考價為準; 參考價未知時漲跌留空
+    latest_rows = apply_ex_day_reference(
+        latest_rows, latest, (action_store or CorporateActionStore()).events_for_price_reference(latest),
+    ).drop("_max_d")
 
     result: dict[str, dict] = {}
     for row in latest_rows.to_dicts():
@@ -160,7 +169,7 @@ def enrich_taiwan_watchlist_rows(
     rt_service = realtime_service or get_realtime_service()
     store = daily_store or TaiwanDailyStore()
 
-    fallback_map = _taiwan_daily_fallback_map(symbols, store)
+    fallback_map = _taiwan_daily_fallback_map(symbols, store, action_store)
 
     def _daily_fallback(canonical: str) -> dict | None:
         return fallback_map.get(canonical)
