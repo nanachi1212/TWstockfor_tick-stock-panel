@@ -1,7 +1,7 @@
 
 """日／週／月 K 的規則式多空判定，每個週期一句白話。
 
-純計算：輸入一檔股票的原始日 K（未復權，與圖表同一份），週 K、月 K 由日 K 重組。
+純計算：輸入一檔股票的還原日 K（除權息缺口不算漲跌），週 K、月 K 由日 K 重組。
 均線、RSI、MACD 一律走 ``compute_taiwan_indicator_panel``（台股唯一指標實作）；
 KD(9,3,3) 公式與 ``app/indicators/pipeline.py`` 相同。指標暖機不足就不計該條規則，
 並列入 ``missing``，不會補 0。分數只代表目前條件的多空傾向，不是上漲機率。
@@ -166,9 +166,13 @@ def _verdict(daily: pl.DataFrame, timeframe: Timeframe, as_of: str | None) -> Ti
                             summary=_sentence(bias, hits), missing=missing)
 
 
-def build_timeframe_verdicts(daily: pl.DataFrame) -> list[TimeframeVerdict]:
+def build_timeframe_verdicts(daily: pl.DataFrame, *, basis_verified: bool = True) -> list[TimeframeVerdict]:
     """daily 需含 date/open/high/low/close/volume，一檔股票的日 K。"""
     if daily.is_empty():
         return []
     as_of = str(daily.get_column("date").cast(pl.Utf8).max())[:10]
+    if not basis_verified:
+        return [TimeframeVerdict(timeframe=tf, label=label, status="data_insufficient", as_of=as_of,
+                                 summary=f"{label}期間有無法核對的除權息或分割，暫不判斷。")
+                for tf, label in _LABEL.items()]
     return [_verdict(daily, tf, as_of) for tf in ("daily", "weekly", "monthly")]

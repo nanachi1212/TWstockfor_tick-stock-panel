@@ -19,11 +19,17 @@ from app.taiwan.corporate_actions import (
     PRICE_SUPPORT,
     SHARE_COUNT_EVENTS,
     CorporateActionEvent,
+    CorporateActionStore,
     resolve_event_conflicts,
 )
 from app.taiwan.providers.taiwan_values import TAIPEI, market_close
 
 PROVENANCE_COLUMNS = ("usage_scope", "adjustment_as_of", "adjustment_status")
+
+#: A one-session close ratio outside [x, 1/x] after adjustment is a missing split, not a move.
+#: 2024-12..2026-12: every unannounced split was <= 0.50 or >= 1.92, every real move within 0.69..1.62.
+UNEXPLAINED_JUMP_RATIO = 0.55
+_NEW_LISTING_ROWS = 5  # no price limit in the first five sessions
 
 
 def _as_of(value: date | datetime) -> datetime:
@@ -227,7 +233,48 @@ def adjust_indicator_history(
         factor = adjusted.to_frame().select("date", pl.col("close").alias("_factor"))
         parts.append(rows.join(factor, on="date", how="inner").with_columns(
             pl.col(c) * pl.col("_factor") for c in PRICE_COLUMNS).select(history.columns))
-    return pl.concat(parts).sort("symbol", "date"), unusable
+    adjusted_history = pl.concat(parts).sort("symbol", "date")
+    return adjusted_history, unusable | _unexplained_jumps(adjusted_history)
+
+
+def _unexplained_jumps(history: pl.DataFrame) -> set[str]:
+    """Symbols whose adjusted close still jumps like a split that no source announced."""
+    start = history["date"].min()
+    close = pl.when(pl.col("close") > 0).then(pl.col("close"))
+    ratio = close / close.forward_fill().shift(1).over("symbol")
+    row = pl.int_range(pl.len()).over("symbol")
+    newly_listed = (pl.col("date").min().over("symbol") > start) & (row <= _NEW_LISTING_ROWS)
+    flagged = ((ratio < UNEXPLAINED_JUMP_RATIO) | (ratio > 1 / UNEXPLAINED_JUMP_RATIO)) & ~newly_listed
+    return set(history.filter(flagged)["symbol"].to_list())
+
+
+def with_share_count_epoch(
+    history: pl.DataFrame, events: Iterable[CorporateActionEvent],
+) -> pl.DataFrame:
+    """Add ``_share_count_epoch``; raw volumes are comparable only within one epoch."""
+    changes = sorted({(e.symbol, e.effective_date) for e in events if _share_change(e)})
+    epochs = pl.DataFrame(changes, schema={"symbol": pl.String, "date": pl.Date}, orient="row").with_columns(
+        pl.int_range(1, pl.len() + 1, dtype=pl.Int64).over("symbol").alias("_share_count_epoch"))
+    return history.sort("date").join_asof(
+        epochs.sort("date"), on="date", by="symbol", check_sortedness=False,
+    ).with_columns(pl.col("_share_count_epoch").fill_null(0)).sort("symbol", "date")
+
+
+def adjust_display_history(
+    history: pl.DataFrame, store: CorporateActionStore,
+) -> tuple[pl.DataFrame, set[str]]:
+    """Indicator history on the newest bar's price basis, for display next to a live quote.
+
+    Without verified coverage back to the first bar the raw prices are returned, as before.
+    An ex-date after the coverage end (today, before the nightly update) is not adjusted yet.
+    """
+    coverage = store.read_verified_coverage()
+    first, last = history["date"].min(), history["date"].max()
+    if coverage is None or coverage[0] > first:
+        return history, set()
+    events = [e for e in coverage[2] if first < e.effective_date <= last]
+    adjusted, unusable = adjust_indicator_history(history, events, last)
+    return with_share_count_epoch(adjusted, events), unusable
 
 
 def adjust_prices_for_presentation(

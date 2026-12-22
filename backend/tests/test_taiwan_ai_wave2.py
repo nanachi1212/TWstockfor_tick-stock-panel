@@ -356,28 +356,28 @@ def test_lending_windows_count_trading_days_not_lending_days():
     rows = [_lend(sessions[0], 500), *(_lend(d, 1000) for d in sessions[5:15])]
 
     quiet = Svc._process_securities_lending(rows, None, "", trading_dates=sessions)
-    assert (quiet.volume_5d, quiet.volume_20d) == (0, 10_000)  # lending-day windows gave 5,000 / 10,500
+    assert (quiet.volume_5d, quiet.volume_20d) == (0, 10_000_000)  # lots of 1,000 shares; not lending-day windows
     assert quiet.anomaly_status == "drop"
 
     active = Svc._process_securities_lending([*rows, _lend(sessions[-2], 4000)], None, "", trading_dates=sessions)
-    assert (active.volume_5d, active.volume_20d) == (4000, 14_000)
+    assert (active.volume_5d, active.volume_20d) == (4_000_000, 14_000_000)
     assert active.anomaly_status == "normal"  # 800 / session over 5 against 700 / session over 20
 
     # Rows that start inside the 20-session window cannot prove the older sessions were quiet.
     short = Svc._process_securities_lending([_lend(d, 1000) for d in sessions[-8:]], None, "", trading_dates=sessions)
-    assert (short.volume_5d, short.volume_20d, short.anomaly_status) == (5000, None, "unavailable")
+    assert (short.volume_5d, short.volume_20d, short.anomaly_status) == (5_000_000, None, "unavailable")
 
     # Sessions newer than the fetch are not covered by the rows: they are not counted as zero.
     stale = Svc._process_securities_lending(
         [_lend(d, 1000) for d in sessions[:-3]], None, f"{sessions[-3].isoformat()}T10:00:00+00:00",
         trading_dates=sessions,
     )
-    assert (stale.volume_5d, stale.volume_20d) == (5000, 20_000)
+    assert (stale.volume_5d, stale.volume_20d) == (5_000_000, 20_000_000)
 
     # No trading-day source: the windows cannot be placed at all.
     unknown = Svc._process_securities_lending([_lend(d, 1000) for d in sessions], None, "", trading_dates=[])
     assert (unknown.volume_5d, unknown.volume_20d, unknown.anomaly_status) == (None, None, "unavailable")
-    assert unknown.latest_volume == 1000
+    assert unknown.latest_volume == 1_000_000
 
 
 def _research_service(sessions: list[date], cached: dict[str, dict]):
@@ -400,8 +400,8 @@ def test_research_context_lending_windows_use_trading_days():
     rows = [_lend(sessions[0], 500), *(_lend(d, 1000) for d in sessions[5:15])]
     service = _research_service(sessions, {"TaiwanStockSecuritiesLending": {"data": rows, "status": "available"}})
     own = service.get_research_context("TEST.TWSE", date(2026, 8, 28)).ownership_context
-    assert own.securities_lending_latest_volume == 1000
-    assert (own.securities_lending_volume_5d, own.securities_lending_volume_20d) == (0, 10_000)
+    assert own.securities_lending_latest_volume == 1_000_000
+    assert (own.securities_lending_volume_5d, own.securities_lending_volume_20d) == (0, 10_000_000)
     assert own.securities_lending_anomaly == "drop"
 
 
