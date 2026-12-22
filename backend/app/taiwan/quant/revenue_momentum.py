@@ -3,7 +3,8 @@
 * ``revenue_high_12m``: latest due month / highest month of the last twelve.
 * ``revenue_acceleration``: YoY growth of the last 3 months minus that of the last 12.
 
-Both are null, never zero, when any month they need is missing or not positive.
+Both are null when a month they need is missing or their denominator is not positive. An
+official zero or negative latest month is kept: it ranks last instead of being excluded.
 """
 from __future__ import annotations
 

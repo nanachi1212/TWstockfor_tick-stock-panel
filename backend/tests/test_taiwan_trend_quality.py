@@ -24,6 +24,7 @@ from app.taiwan.quant.live_contract import (
     canonical_json,
 )
 from app.taiwan.quant.live_runner import (
+    ComparisonSource,
     CurrentLiveSource,
     LiveInputs,
     build_live_batch,
@@ -211,20 +212,6 @@ def test_unusable_revenue_blocks_only_the_model_that_needs_it(revenue, reason):
         assert build_live_batch(inputs, model).snapshot == build_live_batch(live_inputs(), model).snapshot
 
 
-def test_incomplete_revenue_is_fetched_once_and_a_failure_does_not_stop_the_other_models(monkeypatch):
-    incomplete, fetched = revenue_history({}, status="incomplete", values={}, digest=None), []
-    answers = [incomplete, REVENUE]
-    monkeypatch.setattr(live_runner, "MonthlyRevenueEvidenceStore",
-                        lambda: SimpleNamespace(history_as_of=lambda cutoff: answers.pop(0)))
-    monkeypatch.setattr(live_runner, "refresh_monthly_revenue_evidence", fetched.append)
-    source = object.__new__(CurrentLiveSource)
-    source.clock = lambda: NOW
-    assert source.revenue_history() is REVENUE and len(fetched) == 1
-    answers[:] = [REVENUE]
-    assert source.revenue_history() is REVENUE and len(fetched) == 1
-    assert source.revenue_history() is None  # the store raises: no answer is left
-
-
 def test_a_falling_stock_is_never_selected_even_at_the_top_of_a_weak_market():
     snapshot = build_live_batch(live_inputs(symbols=(FALLING,)), TrendQualityModel()).snapshot
     assert snapshot["ranking"][0]["score"] == 1.0
@@ -243,19 +230,19 @@ def test_a_missing_session_inside_the_year_excludes_only_that_symbol():
         build_live_batch(replace(inputs, session_evidence=unresolved), TrendQualityModel())
 
 
+def test_a_jump_before_the_factor_window_is_ignored():
+    days = weekdays(WARMUP_SESSIONS + 30)
+    clean = pl.DataFrame(bars(STEADY, days))
+    jumped = clean.with_columns(
+        pl.when(pl.col("date") < days[20]).then(pl.col(c) * 4).otherwise(pl.col(c)).alias(c)
+        for c in ("open", "high", "low", "close"))
+    assert build_trend_quality_panel(jumped, events=(), as_of=DAY).equals(
+        build_trend_quality_panel(clean, events=(), as_of=DAY))
+
+
 def test_a_year_of_history_is_required():
     with pytest.raises(ValueError, match="requires_241_verified_price_sessions"):
         build_live_batch(live_inputs(sessions=200), TrendQualityModel())
-
-
-def test_momentum_model_reads_only_its_own_days_from_the_longer_history():
-    longer, model = live_inputs(sessions=280), LiveModel()
-    start = DAY - timedelta(days=model.history_days)
-    own = replace(longer, history=longer.history.filter(pl.col("date") >= start),
-                  session_evidence=tuple(e for e in longer.session_evidence if e.date >= start))
-    old_event = split_event(STEADY, start - timedelta(days=10))
-    assert (build_live_batch(replace(longer, events=(old_event,)), model).snapshot
-            == build_live_batch(own, model).snapshot)
 
 
 def test_stored_momentum_definition_never_changes():
@@ -303,8 +290,81 @@ def test_history_before_the_primary_model_stays_visible(ledger, monkeypatch):
         (trend.key, DAY.isoformat()), ("old", "2026-09-18")]
 
 
-def test_cycle_collects_once_and_keeps_comparison_results_out_of_the_operation(ledger, monkeypatch):
-    collected = []
+def test_the_preregistered_comparison_model_does_not_replace_the_daily_list():
+    assert live_contract.PRIMARY_LIVE_MODEL.model_id == "tw-eod-momentum"
+    assert [model.model_id for model in live_contract.SHADOW_LIVE_MODELS] == ["tw-eod-trend-revenue"]
+
+
+def split_inputs(days: int = 200) -> tuple[LiveInputs, pl.DataFrame]:
+    """What the primary collects, and the older bars only the daily store has."""
+    full, start = live_inputs(sessions=280), DAY - timedelta(days=days)
+    primary = replace(
+        full, history=full.history.filter(pl.col("date") >= start), revenue=None,
+        session_evidence=tuple(e for e in full.session_evidence if e.date >= start),
+        action_coverage={**full.action_coverage, "start": start})
+    return primary, full.history.filter(pl.col("date") < start)
+
+
+def comparison_source(monkeypatch, *, events=(), revenue=(REVENUE,), days: int = 380) -> tuple[ComparisonSource, list]:
+    primary, older = split_inputs()
+    fetched, answers = [], list(revenue)
+    base = SimpleNamespace(
+        load=lambda session: primary, evidence=None, clock=lambda: NOW,
+        actions=lambda start, end: fetched.append((start, end)) or ((), {}),
+        daily=SimpleNamespace(read_range=lambda symbols, start, end: older.filter(
+            pl.col("date").is_between(start, end))))
+    monkeypatch.setattr(live_runner, "_official_calendar", lambda today, days: TaiwanTradingCalendar())
+    monkeypatch.setattr(live_runner, "ObservedUniverseStore", lambda: SimpleNamespace(
+        day_evidence=lambda exchange, day, calendar: calendar.day_evidence(day, exchange)))
+    monkeypatch.setattr(live_runner.CorporateActionStore, "read_verified_window", lambda self, start, end: events)
+    monkeypatch.setattr(live_runner, "MonthlyRevenueEvidenceStore",
+                        lambda: SimpleNamespace(history_as_of=lambda cutoff, session: answers.pop(0)))
+    monkeypatch.setattr(live_runner, "refresh_monthly_revenue_evidence", lambda store: fetched.append("revenue"))
+    return ComparisonSource(base, days), fetched
+
+
+def test_comparison_source_extends_the_primary_evidence_without_changing_it(monkeypatch):
+    source, fetched = comparison_source(monkeypatch)
+    inputs, primary = source.load(DAY), source.base.load(DAY)
+    start = DAY - timedelta(days=380)
+    assert fetched == [] and inputs.action_coverage["start"] == start and inputs.revenue is REVENUE
+    assert inputs.history.filter(pl.col("date") >= primary.action_coverage["start"]).equals(primary.history)
+    assert {e.date for e in inputs.session_evidence} == {start + timedelta(days=i) for i in range(381)}
+    snapshot = build_live_batch(inputs, TrendRevenueModel()).snapshot
+    assert [row["symbol"] for row in snapshot["ranking"]] == [STEADY, VOLATILE, FALLING]
+
+
+def test_comparison_source_falls_back_to_official_requests(monkeypatch):
+    incomplete = revenue_history({}, status="incomplete", values={}, digest=None)
+    source, fetched = comparison_source(monkeypatch, events=None, revenue=(incomplete, REVENUE))
+    primary_start = DAY - timedelta(days=200)
+    assert source.load(DAY).revenue is REVENUE
+    assert fetched == [(DAY - timedelta(days=380), primary_start - timedelta(days=1)), "revenue"]
+    assert source.revenue_history(DAY) is None  # the store raises: no answer is left
+
+
+def test_an_older_contradiction_blocks_only_the_comparison(monkeypatch):
+    source, _ = comparison_source(monkeypatch)
+    closed = weekdays(230)[0]  # inside the one-year window, before the primary window
+    monkeypatch.setattr(live_runner, "_official_calendar",
+                        lambda today, days: TaiwanTradingCalendar(known_holidays={closed}))
+    with pytest.raises(ValueError, match=f"feature_session_evidence_unresolved:TPEX:{closed}"):
+        build_live_batch(source.load(DAY), TrendRevenueModel())
+    assert build_live_batch(source.base.load(DAY), LiveModel()).snapshot["signals"]
+
+
+def test_holiday_schedules_cover_every_year_of_the_window(monkeypatch):
+    years = []
+    monkeypatch.setattr("app.taiwan.trading_day_evidence.fetch_twse_closures",
+                        lambda year: years.append(year) or set())
+    live_runner._official_calendar(date(2027, 1, 4), 400)
+    live_runner._official_calendar(date(2027, 1, 4))
+    assert years == [2025, 2026, 2027, 2026, 2027]
+
+
+@pytest.mark.parametrize("failure", [None, RuntimeError("comparison")])
+def test_comparison_runs_after_the_primary_result_is_recorded(ledger, monkeypatch, failure):
+    collected, order = [], []
 
     class Source(CurrentLiveSource):
         def __init__(self):
@@ -320,46 +380,25 @@ def test_cycle_collects_once_and_keeps_comparison_results_out_of_the_operation(l
         def close(self):
             pass
 
+    class Comparison:
+        def __init__(self, base, days):
+            self.base, self.evidence = base, base.evidence
+
+        def load(self, session):
+            order.append("comparison")
+            assert ledger.latest_operation()["freeze"]["status"] == "frozen"
+            if failure:
+                raise failure
+            return self.base.load(session)
+
     monkeypatch.setattr(live_runner, "CurrentLiveSource", Source)
+    monkeypatch.setattr(live_runner, "ComparisonSource", Comparison)
     monkeypatch.setattr(live_runner, "LiveLedger", lambda evidence: ledger)
-    monkeypatch.setattr(live_runner, "_evaluate_live_quant_alerts", lambda *args: {"status": "available"})
+    monkeypatch.setattr(live_runner, "_evaluate_live_quant_alerts",
+                        lambda *args: order.append("alerts") or {"status": "available"})
     result = live_runner.run_live_cycle()
-    assert result["freeze"]["status"] == "frozen"
-    assert [row["status"] for row in result["shadow"]] == ["frozen"] * len(live_contract.SHADOW_LIVE_MODELS)
+    assert result["freeze"]["status"] == "frozen" and order == ["alerts", "comparison"]
+    assert [row["status"] for row in result["shadow"]] == ["blocked" if failure else "frozen"]
     assert collected == [DAY]
-    assert ledger.latest_operation()["freeze"]["snapshot_hash"] == result["freeze"]["snapshot_hash"]
-
-
-def test_the_preregistered_comparison_model_does_not_replace_the_daily_list():
-    assert live_contract.PRIMARY_LIVE_MODEL.model_id == "tw-eod-momentum"
-    assert [model.model_id for model in live_contract.SHADOW_LIVE_MODELS] == ["tw-eod-trend-revenue"]
-
-
-def test_recent_corporate_actions_are_refetched_and_settled_ones_reused(monkeypatch):
-    fetched, settled = [], (split_event(STEADY, date(2026, 1, 5)),)
-
-    class Provider:
-        def fetch(self, source, start, end):
-            fetched.append((source, start, end))
-            return ()
-
-        def close(self):
-            pass
-
-    source = object.__new__(CurrentLiveSource)
-    source.action_cache, source.clock = {}, lambda: NOW
-    window = []
-    monkeypatch.setattr(live_runner, "CorporateActionProvider", Provider)
-    monkeypatch.setattr(live_runner.CorporateActionStore, "read_verified_window",
-                        lambda self, start, end: window.append((start, end)) or settled)
-    start, recent = DAY - timedelta(days=400), DAY - timedelta(days=45)
-    events, coverage = source.actions(start, DAY)
-    assert events == settled and window == [(start, recent - timedelta(days=1))]
-    assert {(first, last) for _, first, last in fetched} == {(recent, DAY)}
-    assert (coverage["status"], coverage["start"], coverage["end"]) == ("verified", start, DAY)
-    # Without a verified local snapshot the whole range comes from the exchanges.
-    fetched.clear()
-    source.action_cache = {}
-    monkeypatch.setattr(live_runner.CorporateActionStore, "read_verified_window", lambda self, start, end: None)
-    source.actions(start, DAY)
-    assert {(first, last) for _, first, last in fetched} == {(start, DAY)}
+    assert "shadow" not in ledger.latest_operation()
+    assert [run["model_key"] for run in ledger.list_runs()] == [LiveModel().key]

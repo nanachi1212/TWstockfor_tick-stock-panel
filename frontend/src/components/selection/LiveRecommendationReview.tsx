@@ -43,26 +43,25 @@ function HorizonCard({ label, summary }: { label: string; summary?: TaiwanLiveQu
 export function LiveRecommendationReview() {
   const [searchParams, setSearchParams] = useSearchParams()
   const modelsQuery = useQuery({ queryKey: QK.taiwanQuantLiveModels, queryFn: api.taiwanQuantLiveModels })
-  // null = 正式模型（含它啟用前的歷史）；其他模型只供對照。
-  const [comparedModel, setComparedModel] = useState<string | null>(null)
+  const primaryModel = modelsQuery.data?.configured_model
+  const comparisonModels = (modelsQuery.data?.activations ?? []).filter(model => model.model_key !== primaryModel?.model_key)
+  const requestedKey = searchParams.get('model_key')
+  // null = 正式模型（含它啟用前的歷史）；其他模型只供對照。由網址決定，重新整理或開連結時才會一致。
+  const comparedModel = comparisonModels.some(model => model.model_key === requestedKey) ? requestedKey : null
   const runsQuery = useQuery({
     queryKey: comparedModel ? [...QK.taiwanQuantLiveRuns, comparedModel] : QK.taiwanQuantLiveRuns,
     queryFn: () => comparedModel ? api.taiwanQuantLiveRuns(30, comparedModel) : api.taiwanQuantLiveRuns(30),
   })
   const runs = useMemo(() => runsQuery.data?.runs ?? [], [runsQuery.data?.runs])
   const [selected, setSelected] = useState<TaiwanLiveQuantRunSummary | null>(null)
-  const requestedKey = searchParams.get('model_key')
   const requestedSession = searchParams.get('session')
   const current = requestedKey && requestedSession ? { model_key: requestedKey, session: requestedSession } : selected
   useEffect(() => {
     if (!selected && runs.length) setSelected(runs[0])
   }, [runs, selected])
-  const primaryModel = modelsQuery.data?.configured_model
-  const comparisonModels = (modelsQuery.data?.activations ?? []).filter(model => model.model_key !== primaryModel?.model_key)
   const switchModel = (modelKey: string | null) => {
-    setComparedModel(modelKey)
     setSelected(null)
-    setSearchParams({ tab: 'live' })
+    setSearchParams(modelKey ? { tab: 'live', model_key: modelKey } : { tab: 'live' })
   }
   const detailQuery = useQuery({
     queryKey: QK.taiwanQuantLiveRun(current?.model_key ?? '', current?.session ?? ''),

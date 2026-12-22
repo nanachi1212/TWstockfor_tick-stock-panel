@@ -365,6 +365,15 @@ def test_history_follows_an_issuer_across_boards_and_drops_contradictions(tmp_pa
     assert "2330" not in values
 
 
+def test_history_months_follow_the_session_when_it_is_processed_later(tmp_path):
+    store = MonthlyRevenueEvidenceStore(tmp_path)
+    _seed_history(store, "2026-08", datetime(2026, 10, 1, 20, 0, tzinfo=TAIPEI))
+    late = datetime(2026, 10, 13, 9, 0, tzinfo=TAIPEI)
+    history = store.history_as_of(late, session=date(2026, 10, 12))
+    assert (history.status, history.due_period) == ("available", "2026-08")
+    assert store.history_as_of(late).due_period == "2026-09"
+
+
 def test_history_never_uses_later_or_pre_deadline_pages(tmp_path):
     store = MonthlyRevenueEvidenceStore(tmp_path)
     _seed_history(store, "2026-08", T0)

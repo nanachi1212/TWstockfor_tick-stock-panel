@@ -110,6 +110,19 @@ describe('SelectionReview Page (A12)', () => {
     await waitFor(() => expect(api.taiwanQuantLiveRuns).toHaveBeenLastCalledWith(30, 'compared'))
   })
 
+  it('keeps the comparison model selected when its snapshot link is opened directly', async () => {
+    vi.mocked(api.taiwanQuantLiveRun).mockResolvedValue(undefined as any)
+    vi.mocked(api.taiwanQuantLiveModels).mockResolvedValue({
+      configured_model: { model_key: 'daily', model_id: 'tw-eod-momentum', version: 'v1', top_n: 10 },
+      activations: [{ model_key: 'compared', model_id: 'tw-eod-trend-revenue', version: 'v1' }],
+    } as any)
+    render(<QueryClientProvider client={createTestQueryClient()}><MemoryRouter initialEntries={['/selection-review?tab=live&model_key=compared&session=2026-12-22']}><SelectionReview /></MemoryRouter></QueryClientProvider>)
+
+    expect(await screen.findByRole('button', { name: '對照：趨勢加營收模型 v1' })).toHaveAttribute('aria-pressed', 'true')
+    await waitFor(() => expect(api.taiwanQuantLiveRuns).toHaveBeenLastCalledWith(30, 'compared'))
+    expect(api.taiwanQuantLiveRun).toHaveBeenCalledWith('compared', '2026-12-22')
+  })
+
   it('shows current-live unavailable status separately from an available zero-candidate run', async () => {
     vi.mocked(api.taiwanQuantLiveModels).mockResolvedValue({
       recommendation_status: 'unavailable', recommendation_reason: 'daily_refresh_not_ready',

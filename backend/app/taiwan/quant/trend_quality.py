@@ -40,8 +40,9 @@ def build_trend_quality_panel(
     if history.select(pl.struct("symbol", "date").is_duplicated().any()).item():
         raise ValueError("daily dates must be unique per symbol")
     raw = history.filter(pl.col("date") <= as_of).select("symbol", "date", *PRICE_COLUMNS, "amount")
-    adjusted, unverified = adjust_indicator_history(raw, events, as_of)
-    window = adjusted.group_by("symbol", maintain_order=True).tail(WARMUP_SESSIONS).with_columns(
+    raw = raw.sort("symbol", "date").group_by("symbol", maintain_order=True).tail(WARMUP_SESSIONS)
+    window, unverified = adjust_indicator_history(raw, events, as_of)
+    window = window.with_columns(
         (pl.col("close") / pl.col("close").shift(1).over("symbol") - 1).alias("_return"),
         pl.all_horizontal((pl.col(c).is_finite() & (pl.col(c) > 0)).fill_null(False)
                           for c in PRICE_COLUMNS).alias("_priced"))

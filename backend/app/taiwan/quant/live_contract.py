@@ -207,7 +207,6 @@ PRIMARY_LIVE_MODEL: LiveModel = LiveModel()
 #: Frozen every session next to the primary, for comparison only. The one-shot evaluation did not
 #: meet the preregistered rule for replacing the primary: docs/archive/live-trend-quality-preregistration.md.
 SHADOW_LIVE_MODELS: tuple[LiveModel, ...] = (TrendRevenueModel(),)
-LIVE_HISTORY_DAYS = max(model.history_days for model in (PRIMARY_LIVE_MODEL, *SHADOW_LIVE_MODELS))
 
 
 @dataclass(frozen=True)
