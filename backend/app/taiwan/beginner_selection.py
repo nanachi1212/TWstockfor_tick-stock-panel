@@ -1088,7 +1088,7 @@ class BeginnerSelectionService:
             from app.taiwan.market_intelligence import TaiwanMarketIntelligenceService
 
             target = date.fromisoformat(as_of)
-            totals = TaiwanMarketIntelligenceService().get_snapshot(target).market_totals
+            totals = TaiwanMarketIntelligenceService().get_snapshot(target).by_instrument.stock
             try:
                 industries = [
                     (row.industry, row.average_change_pct)

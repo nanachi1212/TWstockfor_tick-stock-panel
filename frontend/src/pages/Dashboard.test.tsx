@@ -13,7 +13,7 @@ import { Dashboard } from './Dashboard'
 import { api } from '@/lib/api'
 
 function buildMarketIntelligence(overrides: Partial<Record<string, any>> = {}) {
-  return {
+  const data = {
     trade_date: '2026-09-05',
     generated_at: '2026-09-05T14:00:00Z',
     market_totals: {
@@ -29,6 +29,7 @@ function buildMarketIntelligence(overrides: Partial<Record<string, any>> = {}) {
     data_quality: { target_trade_date: '2026-09-05', previous_trade_date: '2026-09-04', overall_status: 'complete', daily: { dataset: 'daily', as_of: '2026-09-05', status: 'current', source: 'taiwan_daily_store' }, indexes: { dataset: 'indexes', as_of: null, status: 'unavailable', source: 'taiwan_index_provider' }, universe_supported_symbols: 1000, daily_snapshot_symbols: 950, missing_symbols_count: 0 },
     ...overrides,
   }
+  return { ...data, by_instrument: { ...data.by_instrument, stock: { ...data.market_totals, ...data.by_instrument.stock } } }
 }
 
 function buildIndustry(industry: string, avgChangePct: number) {
@@ -592,6 +593,17 @@ describe('Dashboard — Market data honesty (DAILY_USE_CORE_UX_FIXES P1-1)', () 
     expect(await screen.findByText(/日行情尚未完整/)).toBeInTheDocument()
     // 0/0/0 本身仍可顯示(誠實反映 API 回傳值), 但必須伴隨明確提示, 而非唯一線索
     expect(screen.getAllByText('0').length).toBeGreaterThan(0)
+  })
+
+  it('judges market strength from companies, not from the ETFs beside them', async () => {
+    const stats = { supported_count: 1000, snapshot_row_count: 950, traded_count: 950, flat_count: 0, uncompared_count: 0, upper_limit_count: 0, lower_limit_count: 0, turnover: 1 }
+    vi.mocked(api.taiwanAbnormalDiagnostics).mockResolvedValue(buildDiagnostics([], 'current', buildMarketIntelligence({
+      market_totals: { ...stats, advance_count: 500, decline_count: 450 },
+      by_instrument: { stock: { ...stats, snapshot_row_count: 700, advance_count: 260, decline_count: 440 }, etf: {} },
+    })) as any)
+    renderDashboard()
+    expect(await screen.findByText('下跌家數較多（260 漲、440 跌），市場廣度偏弱。')).toBeInTheDocument()
+    expect(screen.getByText(/只計股票，不含 ETF。/)).toBeInTheDocument()
   })
 
   it('D. strength label (偏強/偏弱/中性) is suppressed while data is incomplete, even if the ratio would otherwise qualify', async () => {

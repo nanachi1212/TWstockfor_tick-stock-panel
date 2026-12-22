@@ -46,11 +46,12 @@ export type TaiwanDailyStatus = 'current' | 'stale' | 'unavailable'
 export function MarketOverviewCard({ snapshot, loading, error, marketDailyStatus }: { snapshot?: TaiwanMarketIntelligenceSnapshot | null; loading: boolean; error: boolean; marketDailyStatus: TaiwanDailyStatus }) {
   const intel = { data: snapshot, isLoading: loading, isError: error }
   const totals = intel.data?.market_totals
+  const breadth = intel.data?.by_instrument.stock
   const limitsMissing = intel.data?.data_quality.price_limit_unavailable_count
   // 分母為 0 (全市場無漲跌平資料, 例如尚未下載當日資料) 時不可判讀強弱, ratio
   // 保持 null —— 避免把「無資料」誤判成「偏弱」而顯示假結論。
-  const countedTotal = totals ? totals.advance_count + totals.decline_count + totals.flat_count : 0
-  const advanceRatio = totals && countedTotal > 0 ? totals.advance_count / countedTotal : null
+  const countedTotal = breadth ? breadth.advance_count + breadth.decline_count + breadth.flat_count : 0
+  const advanceRatio = breadth && countedTotal > 0 ? breadth.advance_count / countedTotal : null
   // DAILY_USE_CORE_UX_FIXES (P1-1): 與 TaiwanScreener 同一份 data_quality 欄位
   // (overall_status !== 'complete' 時下方漲/平/跌/成交額可能全部是 0、也可能
   // 只是部分到位 —— 兩種情形都不該讓「偏強/偏弱/中性」這類 deterministic 結論
@@ -87,7 +88,7 @@ export function MarketOverviewCard({ snapshot, loading, error, marketDailyStatus
         <div className="flex items-center gap-2 py-4 text-xs text-muted">
           <Loader2 className="h-3.5 w-3.5 animate-spin" />正在讀取市場強弱資料…
         </div>
-      ) : intel.isError || !intel.data || !totals ? (
+      ) : intel.isError || !intel.data || !totals || !breadth ? (
         <p className="py-4 text-xs text-muted">目前無法讀取市場強弱資料。</p>
       ) : (
         <>
@@ -116,9 +117,9 @@ export function MarketOverviewCard({ snapshot, loading, error, marketDailyStatus
             ))}
           </div>
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-            <span className="text-bull">漲 <span className="font-mono font-semibold">{totals.advance_count}</span></span>
-            <span className="text-muted">平 <span className="font-mono">{totals.flat_count}</span></span>
-            <span className="text-bear">跌 <span className="font-mono font-semibold">{totals.decline_count}</span></span>
+            <span className="text-bull">漲 <span className="font-mono font-semibold">{breadth.advance_count}</span></span>
+            <span className="text-muted">平 <span className="font-mono">{breadth.flat_count}</span></span>
+            <span className="text-bear">跌 <span className="font-mono font-semibold">{breadth.decline_count}</span></span>
             {label && (
               <span className={cn(
                 'rounded-full border px-2 py-0.5 text-xs font-medium',
@@ -129,8 +130,8 @@ export function MarketOverviewCard({ snapshot, loading, error, marketDailyStatus
             )}
           </div>
           <div className="mt-2">
-            <TaiwanBreadthBar advance={totals.advance_count} decline={totals.decline_count} flat={totals.flat_count} />
-            <p className="mt-1 text-xs text-muted">{marketDirectionCoverage(totals)}</p>
+            <TaiwanBreadthBar advance={breadth.advance_count} decline={breadth.decline_count} flat={breadth.flat_count} />
+            <p className="mt-1 text-xs text-muted">只計股票，不含 ETF。{marketDirectionCoverage(breadth)}</p>
           </div>
           <div className="mt-2 grid grid-cols-3 gap-1.5">
             <MiniMetric
@@ -155,10 +156,10 @@ export function MarketOverviewCard({ snapshot, loading, error, marketDailyStatus
           {totals.traded_count > 0 && label && (
             <p className="mt-2 text-xs text-secondary">
               {label === '偏強'
-                ? `多數股票上漲（${totals.advance_count} 漲、${totals.decline_count} 跌），市場廣度偏強。`
+                ? `多數股票上漲（${breadth.advance_count} 漲、${breadth.decline_count} 跌），市場廣度偏強。`
                 : label === '偏弱'
-                  ? `下跌家數較多（${totals.advance_count} 漲、${totals.decline_count} 跌），市場廣度偏弱。`
-                  : `漲跌家數接近（${totals.advance_count} 漲、${totals.decline_count} 跌），市場廣度中性。`}
+                  ? `下跌家數較多（${breadth.advance_count} 漲、${breadth.decline_count} 跌），市場廣度偏弱。`
+                  : `漲跌家數接近（${breadth.advance_count} 漲、${breadth.decline_count} 跌），市場廣度中性。`}
             </p>
           )}
           {dailyBreadthAvailable && intel.data.data_quality.missing_symbols_count > 0 && (
