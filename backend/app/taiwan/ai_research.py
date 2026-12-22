@@ -49,6 +49,13 @@ from app.taiwan.abnormal_diagnostics import (
     TaiwanAbnormalDiagnosticsService,
 )
 from app.taiwan.beginner_selection import BEGINNER_EVIDENCE_REGISTRY_KEYS
+from app.taiwan.evidence_units import (
+    LOTS_NOTE,
+    TWD_100M_NOTE,
+    shares_to_lots,
+    signal_values_for_ai,
+    twd_to_100m,
+)
 from app.taiwan.realtime.calendar import TaiwanTradingCalendar, taipei_now
 from app.taiwan.research_context import (
     TaiwanStockResearchContext,
@@ -382,7 +389,8 @@ def build_evidence_registry(
             "advance_ratio": mkt_adv_ratio,
             "advance_count": ctx.market_context.advance_count,
             "decline_count": ctx.market_context.decline_count,
-            "market_turnover": ctx.market_context.market_turnover,
+            "market_turnover": twd_to_100m(ctx.market_context.market_turnover),
+            "units": f"market_turnover {TWD_100M_NOTE}；advance_ratio 為 0 到 1 的比例（0.55 代表 55%）。",
         }
         registry_keys.update([
             "market_context.advance_ratio", "market_context.advance_count",
@@ -396,10 +404,12 @@ def build_evidence_registry(
     if ctx.industry_context.status in ("current", "complete") and ctx.industry_context.industry:
         payload["industry_context"] = {
             "industry": ctx.industry_context.industry,
-            "turnover_share": ctx.industry_context.turnover_share,
+            "turnover_share": _percent_points(ctx.industry_context.turnover_share),
             "advance_ratio": ctx.industry_context.advance_ratio,
-            "relative_strength_5d": ctx.industry_context.relative_strength_5d,
-            "relative_strength_20d": ctx.industry_context.relative_strength_20d,
+            "relative_strength_5d": _percent_points(ctx.industry_context.relative_strength_5d),
+            "relative_strength_20d": _percent_points(ctx.industry_context.relative_strength_20d),
+            "units": f"turnover_share 為{_PCT_VALUES}；relative_strength_5d、relative_strength_20d 為產業平均報酬"
+                     "減全市場平均報酬的百分點；advance_ratio 為 0 到 1 的比例（0.55 代表 55%）。",
         }
         registry_keys.update([
             "industry_context.industry", "industry_context.turnover_share",
@@ -446,12 +456,13 @@ def build_evidence_registry(
     # 6. Institutional Context
     if ctx.institutional_context.status == "current":
         payload["institutional_context"] = {
-            "foreign_net_1d": ctx.institutional_context.foreign_net_1d,
-            "foreign_net_5d": ctx.institutional_context.foreign_net_5d,
-            "foreign_net_20d": ctx.institutional_context.foreign_net_20d,
-            "investment_trust_net_1d": ctx.institutional_context.investment_trust_net_1d,
-            "investment_trust_net_5d": ctx.institutional_context.investment_trust_net_5d,
+            "foreign_net_1d": shares_to_lots(ctx.institutional_context.foreign_net_1d),
+            "foreign_net_5d": shares_to_lots(ctx.institutional_context.foreign_net_5d),
+            "foreign_net_20d": shares_to_lots(ctx.institutional_context.foreign_net_20d),
+            "investment_trust_net_1d": shares_to_lots(ctx.institutional_context.investment_trust_net_1d),
+            "investment_trust_net_5d": shares_to_lots(ctx.institutional_context.investment_trust_net_5d),
             "coverage_days_5d": ctx.institutional_context.coverage_days_5d,
+            "units": f"foreign_net_*、investment_trust_net_* {LOTS_NOTE}；coverage_days_5d 為天數。",
         }
         registry_keys.update([
             "institutional_context.foreign_net_1d", "institutional_context.foreign_net_5d",
@@ -465,10 +476,11 @@ def build_evidence_registry(
     # 7. Margin Context
     if ctx.margin_context.status == "current":
         payload["margin_context"] = {
-            "margin_balance_change_1d": ctx.margin_context.margin_balance_change_1d,
-            "margin_balance_change_5d": ctx.margin_context.margin_balance_change_5d,
-            "short_balance_change_1d": ctx.margin_context.short_balance_change_1d,
+            "margin_balance_change_1d": shares_to_lots(ctx.margin_context.margin_balance_change_1d),
+            "margin_balance_change_5d": shares_to_lots(ctx.margin_context.margin_balance_change_5d),
+            "short_balance_change_1d": shares_to_lots(ctx.margin_context.short_balance_change_1d),
             "short_margin_ratio": ctx.margin_context.short_margin_ratio,
+            "units": f"margin_balance_change_*、short_balance_change_* {LOTS_NOTE}；short_margin_ratio 為{_PCT_VALUES}。",
         }
         registry_keys.update([
             "margin_context.margin_balance_change_1d", "margin_context.margin_balance_change_5d",
@@ -496,24 +508,29 @@ def build_evidence_registry(
     else:
         if ctx.fundamentals_context.status == "available":
             payload["fundamentals_context"] = {
-                "as_of_period": ctx.fundamentals_context.as_of_period,
+                "revenue_month": ctx.fundamentals_context.revenue_month,
+                "eps_quarter": ctx.fundamentals_context.eps_quarter,
                 "pe": ctx.fundamentals_context.pe,
                 "pb": ctx.fundamentals_context.pb,
                 "dividend_yield": ctx.fundamentals_context.dividend_yield,
                 "valuation_as_of": ctx.fundamentals_context.valuation_as_of,
-                "latest_monthly_revenue": ctx.fundamentals_context.latest_monthly_revenue,
+                "latest_monthly_revenue": twd_to_100m(ctx.fundamentals_context.latest_monthly_revenue),
                 "monthly_revenue_mom": ctx.fundamentals_context.monthly_revenue_mom,
                 "monthly_revenue_yoy": ctx.fundamentals_context.monthly_revenue_yoy,
                 "latest_eps": ctx.fundamentals_context.latest_eps,
-                "operating_revenue": ctx.fundamentals_context.operating_revenue,
-                "gross_profit": ctx.fundamentals_context.gross_profit,
-                "operating_income": ctx.fundamentals_context.operating_income,
-                "net_income": ctx.fundamentals_context.net_income,
+                "operating_revenue": twd_to_100m(ctx.fundamentals_context.operating_revenue),
+                "gross_profit": twd_to_100m(ctx.fundamentals_context.gross_profit),
+                "operating_income": twd_to_100m(ctx.fundamentals_context.operating_income),
+                "net_income": twd_to_100m(ctx.fundamentals_context.net_income),
                 "units": f"dividend_yield、monthly_revenue_mom、monthly_revenue_yoy 皆為{_PCT_VALUES}；"
-                         "pe、pb、dividend_yield 的資料日為 valuation_as_of。",
+                         "pe、pb、dividend_yield 的資料日為 valuation_as_of。"
+                         "latest_monthly_revenue、monthly_revenue_mom、monthly_revenue_yoy 屬於 revenue_month 那個月；"
+                         "latest_eps、operating_revenue、gross_profit、operating_income、net_income 是 eps_quarter "
+                         "單一季的數字，不是全年或累計，也不屬於 revenue_month。"
+                         f"latest_eps 為元；營收與獲利金額{TWD_100M_NOTE}。",
             }
             registry_keys.update([
-                "fundamentals_context.as_of_period", "fundamentals_context.pe",
+                "fundamentals_context.revenue_month", "fundamentals_context.eps_quarter", "fundamentals_context.pe",
                 "fundamentals_context.pb", "fundamentals_context.dividend_yield",
                 "fundamentals_context.monthly_revenue_yoy", "fundamentals_context.latest_eps",
                 "fundamentals_context.monthly_revenue_mom", "fundamentals_context.net_income",
@@ -528,9 +545,11 @@ def build_evidence_registry(
                 "foreign_shareholding_change_5d": ctx.ownership_context.foreign_shareholding_change_5d,
                 "foreign_shareholding_change_20d": ctx.ownership_context.foreign_shareholding_change_20d,
                 "foreign_shareholding_trend": ctx.ownership_context.foreign_shareholding_trend,
-                "securities_lending_latest_volume": ctx.ownership_context.securities_lending_latest_volume,
-                "securities_lending_volume_5d": ctx.ownership_context.securities_lending_volume_5d,
+                "securities_lending_latest_volume": shares_to_lots(ctx.ownership_context.securities_lending_latest_volume),
+                "securities_lending_volume_5d": shares_to_lots(ctx.ownership_context.securities_lending_volume_5d),
                 "securities_lending_anomaly": ctx.ownership_context.securities_lending_anomaly,
+                "units": f"foreign_shareholding_ratio 為{_PCT_VALUES}，foreign_shareholding_change_* 為百分點；"
+                         f"securities_lending_*_volume、securities_lending_volume_5d {LOTS_NOTE}。",
             }
             registry_keys.update([
                 "ownership_context.foreign_shareholding_ratio",
@@ -558,8 +577,7 @@ def build_evidence_registry(
                 "key": sig_key,
                 "type": s.type,
                 "subtype": s.subtype,
-                "observed": s.observed,
-                "baseline": s.baseline,
+                **signal_values_for_ai(s.type, s.observed, s.baseline),
                 "ratio": s.ratio,
                 "delta": s.delta,
             })
@@ -821,6 +839,8 @@ SYSTEM_PROMPT = """你是一個客觀、確定性導向的「台股個股研究�
    - 各區段有自己的資料日 (as_of)。若某區段 as_of 早於 price_context.trade_date，或 freshness 為 stale，必須寫出該資料日，絕對不得描述為「今日」「今天」「當日」的狀況，也不得拿它與 price_context.trade_date 的個股表現作同日比較或相對強弱結論。
    - 例如融資資料日為 10/08、個股行情為 10/12 時，只能說「10/08 的融資資料顯示…」，不得說「今日融資快速增加」或「今日融資改善」。
    - price_context 的 change_pct、return_5d、return_20d 等欄位已是百分比數值（-3.19 代表 -3.19%），直接加 % 陳述，不得再換算或縮小。
+   - 各區段的 units 欄位寫明單位。買賣超、融資融券、借券、成交量已換算成「張」，營收與獲利金額已換算成「億元」，直接照單位陳述（可四捨五入到整數），不得再乘除 1,000 或 10,000，也不得把「張」寫成「萬張」。
+   - 月營收屬於 revenue_month，EPS 與財報金額屬於 eps_quarter 那一季；必須分別寫出，不得說成同一期間。
    - personal_context.quant 是已稽核的凍結排名快照（session 為排名日期），不是即時重新運算的結果；只能作為參考排序，不得據此判斷哪一檔較適合買進。
 """
 

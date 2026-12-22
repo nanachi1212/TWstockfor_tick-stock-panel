@@ -23,6 +23,8 @@ const SEGMENTS: Record<string, string> = {
   failed_conditions: '未通過條件', triggered_conditions: '已觸發條件', freshness: '資料新鮮度', risk_flags: '風險旗標',
   benchmark: '追蹤指數', etf_type: 'ETF 類型', inverse: '反向', leverage_multiplier: '槓桿倍數',
   underlying_scope: '標的範圍', items: '清單', recent_count: '近期筆數', as_of_period: '財報期間',
+  revenue_month: '營收月份', eps_quarter: '財報季度', valuation_as_of: '估值資料日', latest_monthly_revenue: '月營收',
+  operating_revenue: '單季營收', gross_profit: '單季毛利', operating_income: '單季營業利益',
   dividend_yield: '殖利率', latest_eps: '最新EPS', monthly_revenue_mom: '月營收月增率',
   monthly_revenue_yoy: '月營收年增率', net_income: '淨利', code: '代號', exchange: '市場別', industry: '產業',
   instrument_type: '商品類型', name: '名稱', symbol: '代號身分', advance_ratio: '上漲比例',

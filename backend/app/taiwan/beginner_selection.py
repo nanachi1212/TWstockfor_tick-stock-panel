@@ -38,6 +38,7 @@ from app.taiwan.buy_point import (
     _now,
     evaluate_buy_point,
 )
+from app.taiwan.evidence_units import technical_panel_for_ai
 from app.taiwan.providers.external_models import ExternalProviderResult
 from app.taiwan.screener import TREND_LIQUIDITY_V1_MIN_AMOUNT_TWD
 from app.taiwan.selection_v2 import INSTITUTIONAL_FLOW_RATIO_MIN
@@ -1426,7 +1427,7 @@ def selection_evidence(symbol: str, service: BeginnerSelectionService | None = N
         "evidence_status": candidate.evidence_status,
         "data_gaps": candidate.data_gaps,
         "trade_plan": candidate.trade_plan.model_dump() if candidate.trade_plan else None,
-        "technical_panel": (
+        "technical_panel": technical_panel_for_ai(
             candidate.technical_panel.model_dump(exclude={"live_check"}) if candidate.technical_panel else None
         ),
         "intraday_context": (

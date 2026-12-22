@@ -1551,6 +1551,8 @@ export interface TaiwanStockResearchContext {
   fundamentals_context: {
     status: string
     as_of_period: string | null
+    revenue_month?: string | null
+    eps_quarter?: string | null
     available_at: string | null
     pe: number | null
     pb: number | null
