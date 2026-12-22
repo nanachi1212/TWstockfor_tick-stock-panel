@@ -220,15 +220,33 @@ def _primary_universe(
     return universe, identity
 
 
-def _fetch_actions(start: date, end: date) -> tuple[CorporateActionEvent, ...]:
+def _fetch_actions(
+    start: date, end: date, *, sources: Sequence[str] = tuple(sorted(SOURCE_URLS)),
+) -> tuple[CorporateActionEvent, ...]:
     provider = CorporateActionProvider()
     events: list[CorporateActionEvent] = []
     try:
-        for source in sorted(SOURCE_URLS):
+        for source in sources:
             events.extend(provider.fetch(source, start, end))
     finally:
         provider.close()
     return tuple(events)
+
+
+def complete_action_sources(store: CorporateActionStore) -> bool:
+    """Pull sources added since the local coverage marker was written, for its whole span.
+
+    Readers reject a marker that lacks a current source, so price adjustment stays off until
+    this ran. Returns whether anything was pulled; it never starts a missing history.
+    """
+    marker = store.path.with_name("coverage.json")
+    if not marker.is_file():
+        return False
+    record = json.loads(marker.read_text(encoding="utf-8"))
+    if not set(record.get("sources") or ()) < set(SOURCE_URLS):
+        return False
+    _action_snapshot(date.fromisoformat(record["start"]), date.fromisoformat(record["end"]), store=store)
+    return True
 
 
 def _write_marker(
@@ -263,12 +281,13 @@ def _action_snapshot(
     start: date, end: date, *, store: CorporateActionStore | None = None,
     required_symbols: frozenset[str] | None = None,
 ) -> tuple[tuple[CorporateActionEvent, ...], ActionCoverage]:
-    """All five official corporate-action sources over [start, end].
+    """Every official corporate-action source over [start, end].
 
     A full-history pull costs hours of throttled detail requests, so completed
     pulls are kept in the canonical ``CorporateActionStore`` next to a coverage
-    marker; later calls only fetch the uncovered head/tail. A failed pull raises
-    before anything is recorded, so a marker always means every source completed.
+    marker; later calls only fetch the uncovered head/tail. A marker written before
+    a source was added keeps its span: only the new source is pulled for it. A failed
+    pull raises before anything is recorded, so a marker always means every source completed.
 
     A ``provider_error`` event (failed detail request) is not a claim about the
     event, and for a symbol in ``required_symbols`` it must never be recorded as
@@ -279,14 +298,17 @@ def _action_snapshot(
     marker = store.path.with_name("coverage.json")
     sources = sorted(SOURCE_URLS)
     covered: tuple[date, date] | None = None
+    added: list[str] = []
     if marker.is_file():
         record = json.loads(marker.read_text(encoding="utf-8"))
         if record.get("events_sha256") != (store.snapshot_digest() if store.path.is_file() else None):
             raise PrimaryOosInputError(
                 "corporate-action coverage marker does not match the stored event snapshot; "
                 "remove coverage.json to re-pull")
-        if record.get("sources") == sources:
+        recorded = set(record.get("sources") or ())
+        if recorded and recorded <= set(sources):
             covered = (date.fromisoformat(record["start"]), date.fromisoformat(record["end"]))
+            added = [source for source in sources if source not in recorded]
     if covered is None:
         gaps = [(start, end)]
         new_range = (start, end)
@@ -296,10 +318,12 @@ def _action_snapshot(
             + ([(covered[1] + timedelta(days=1), end)] if end > covered[1] else [])
         )
         new_range = (min(start, covered[0]), max(end, covered[1]))
-    if gaps:
+    if gaps or added:
         # Stage every gap first: the store and its marker only ever advance together.
         staged = [event for gap_start, gap_end in gaps
                   for event in _fetch_actions(gap_start, gap_end)]
+        if added and covered is not None:
+            staged.extend(_fetch_actions(*covered, sources=added))
         failed = _provider_errors(staged, required_symbols)
         if failed:
             raise PrimaryOosInputError(
@@ -329,7 +353,7 @@ def load_primary_oos_inputs(expected: PrimaryOosPreflight) -> PrimaryOosEvaluati
 
     The loader fails closed if the shared gate changed while data were loading,
     a feature partition is absent for any verified Primary market observation,
-    or the five official corporate-action sources do not complete successfully.
+    or the official corporate-action sources do not complete successfully.
     """
     if expected.readiness.status.value != "ready":
         raise PrimaryOosNotReadyError(expected.readiness)

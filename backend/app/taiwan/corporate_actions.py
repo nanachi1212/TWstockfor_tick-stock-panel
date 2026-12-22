@@ -26,14 +26,18 @@ import polars as pl
 from app.file_lock import file_lock
 from app.taiwan.providers.taiwan_values import TAIPEI
 
-SOURCE_EXCHANGE = {"TWT49U": "TWSE", "TWTAUU": "TWSE", "TWTB8U": "TWSE",
-                   "exDailyQ": "TPEX", "revivt": "TPEX"}
+SOURCE_EXCHANGE = {"TWT49U": "TWSE", "TWTAUU": "TWSE", "TWTB8U": "TWSE", "TWTCAU": "TWSE",
+                   "exDailyQ": "TPEX", "revivt": "TPEX", "pvChgRslt": "TPEX",
+                   "etfSplitRslt": "TPEX", "etfRvsRslt": "TPEX"}
 SOURCE_EVENT_TYPES = {
     "TWT49U": frozenset({"cash_dividend", "stock_dividend", "cash_capital_increase"}),
     "exDailyQ": frozenset({"cash_dividend", "stock_dividend", "cash_capital_increase"}),
     "TWTAUU": frozenset({"capital_reduction"}),
     "revivt": frozenset({"capital_reduction"}),
-    "TWTB8U": frozenset({"par_change"}),
+    # Par-value changes and ETF (reverse) splits rebase price and unit count the same way:
+    # the exchange publishes the last close before the halt and the resume reference price.
+    **dict.fromkeys(("TWTB8U", "TWTCAU", "pvChgRslt", "etfSplitRslt", "etfRvsRslt"),
+                    frozenset({"par_change"})),
 }
 PRICE_COLUMNS = ("open", "high", "low", "close")
 EVENT_TYPES = frozenset({"cash_dividend", "stock_dividend", "capital_reduction",
@@ -43,7 +47,6 @@ EVENT_TYPES = frozenset({"cash_dividend", "stock_dividend", "capital_reduction",
 PRICE_SUPPORT = {
     (exchange, kind): frozenset(PRICE_COLUMNS)
     for exchange in ("TWSE", "TPEX") for kind in EVENT_TYPES
-    if not (exchange == "TPEX" and kind == "par_change")
 }
 SHARE_COUNT_EVENTS = frozenset({"stock_dividend", "capital_reduction", "par_change"})
 
@@ -180,10 +183,7 @@ def derive_factor(event: CorporateActionEvent) -> CorporateActionEvent:
         reference = published_ref
         cash, free = event.cash_dividend, event.free_share_ratio
         kind = event.event_type
-        if event.source in {"TWTAUU", "TWTB8U", "revivt"}:
-            required_kind = "par_change" if event.source == "TWTB8U" else "capital_reduction"
-            if kind != required_kind:
-                raise ValueError("source/event type mismatch")
+        if event.source not in {"TWT49U", "exDailyQ"}:  # halt-and-resume tables
             method = "official_reference_ratio"
         elif event.source == "TWT49U":
             ex_reference = _number(raw.get("除權息參考價"))

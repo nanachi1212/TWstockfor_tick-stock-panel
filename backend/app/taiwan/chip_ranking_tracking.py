@@ -16,9 +16,9 @@ TWSE ETF distribution report, see docs/taiwan-data-sources.md).
 Fail-closed: a snapshot recorded after the entry session's open is ``late``; a
 horizon is ``unavailable`` unless every pick has a bar on the exact calendar
 entry/exit dates (no survivor averages, no shifted dates). Complete stock
-returns without a usable benchmark are ``partial``: ETF splits have no official
-event table, so a benchmark bar missing on any session of the window drops the
-benchmark instead of spanning the gap.
+returns without a usable benchmark are ``partial``: a benchmark bar missing on any
+session of the window drops the benchmark instead of spanning the gap, unless the
+official ETF split table explains the halt.
 """
 from __future__ import annotations
 
@@ -193,9 +193,11 @@ class ChipRankingTracker:
                 continue
             symbols = [p["symbol"] for p in record["picks"]]
             returns = self._returns([*symbols, BENCHMARK_SYMBOL], entry, exit_, coverage[2], prices)
-            # ponytail: ETF splits are not in TWTB8U; a split suspends trading, so a benchmark bar missing
-            # on any session of the window drops the benchmark. Add an ETF split event source to lift this.
-            bench = returns.get(BENCHMARK_SYMBOL) if all((BENCHMARK_SYMBOL, d) in prices for d in plan[:h]) else None
+            # A benchmark bar missing inside the window is a data gap unless an official split halted trading.
+            halted = any(e.symbol == BENCHMARK_SYMBOL and e.event_type == "par_change"
+                         and entry < e.effective_date <= exit_ for e in coverage[2])
+            bench = (returns.get(BENCHMARK_SYMBOL)
+                     if halted or all((BENCHMARK_SYMBOL, d) in prices for d in plan[:h]) else None)
             for p in out["picks"]:
                 r = returns.get(p["symbol"])
                 p[f"return_{h}"] = r

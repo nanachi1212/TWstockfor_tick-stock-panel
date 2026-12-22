@@ -7,6 +7,7 @@ from datetime import date, datetime
 import polars as pl
 import pytest
 
+from app.taiwan.adjust import adjust_prices_as_of
 from app.taiwan.corporate_actions import (
     PRICE_COLUMNS,
     PRICE_SUPPORT,
@@ -198,17 +199,44 @@ def test_unpriced_resume_event_has_no_factor(source, field):
     assert event.factor is None
 
 
-def test_tpex_par_change_is_still_insufficient():
+def test_event_type_of_another_source_is_insufficient():
     event = replace(parsed("revivt"), event_type="par_change")
     assert derive_factor(event).status == "data_insufficient"
-    assert ("TPEX", "par_change") not in PRICE_SUPPORT
+
+
+@pytest.mark.parametrize(("source", "row", "symbol", "factor"), [
+    # Rows as published by TWSE / TPEx on 2026-12-22.
+    ("TWTCAU", ["114/06/18", "0050", "元大台灣50", "分割", "188.65", "47.16", "51.85", "42.45", "47.16"],
+     "0050.TWSE", 47.16 / 188.65),
+    ("TWTCAU", ["115/04/22", "00674R", "期元大S&P黃金反1", "反分割", "5.18", "25.90", "9,999.95", "0.01", "25.90"],
+     "00674R.TWSE", 5.0),
+    ("pvChgRslt", ["1150810", "5904", "寶雅*            ", "720.00", "72.00", "79.20", "64.80", "72.00", "<table>"],
+     "5904.TPEX", 0.1),
+])
+def test_split_rows_rebase_the_price_and_share_count(source, row, symbol, factor):
+    fields = (["恢復買賣日期", "ETF代號", "名稱", "分割(反分割)", "停止買賣前收盤價格", "恢復買賣參考價",
+               "漲停價格", "跌停價格", "開盤競價基準"] if source == "TWTCAU" else
+              ["恢復買賣日期", "證券代號", "證券名稱", "最後交易日之收盤價格", "恢復買賣開始參考價",
+               "漲停價格", "跌停價格", "開始交易基準價", "詳細資料"])
+    table = {"fields": fields, "data": [row]}
+    payload = {"stat": "OK", **table} if source == "TWTCAU" else {"stat": "ok", "tables": [table]}
+    event = derive_factor(parse_corporate_actions(
+        payload, source=source, source_url="u", retrieved_at=RETRIEVED)[0])
+    assert (event.symbol, event.status, event.event_type) == (symbol, "verified", "par_change")
+    assert event.factor == pytest.approx(factor)
+    day = event.effective_date
+    raw = pl.DataFrame({"symbol": [symbol] * 2, "date": [date(2025, 6, 1), day],
+                        **{c: [event.previous_close, event.reference_price] for c in PRICE_COLUMNS}})
+    adjusted = adjust_prices_as_of(raw, as_of=day, events=[event])
+    assert adjusted.status == "verified"
+    assert adjusted.to_frame()["close"].to_list() == pytest.approx([event.reference_price] * 2)
+    assert adjusted.to_frame()["_share_count_epoch"].to_list() == [0, 1]
 
 
 def test_price_matrix_has_no_volume_and_has_all_audited_ohlc():
     for exchange in ("TWSE", "TPEX"):
-        for kind in ("cash_dividend", "stock_dividend", "capital_reduction"):
+        for kind in ("cash_dividend", "stock_dividend", "capital_reduction", "par_change"):
             assert PRICE_SUPPORT[exchange, kind] == frozenset(PRICE_COLUMNS)
-    assert PRICE_SUPPORT["TWSE", "par_change"] == frozenset(PRICE_COLUMNS)
 
 
 def test_effective_at_never_becomes_available_at():

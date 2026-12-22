@@ -202,6 +202,22 @@ def test_benchmark_suspension_inside_window_is_not_spanned(tmp_path):
     assert day["picks"][0]["excess_5"] is None
 
 
+def test_official_benchmark_split_explains_the_halt_and_is_adjusted(tmp_path):
+    # 1:2 unit split resuming on 10-12 after a halt on 10-08; prices in _bars never halve,
+    # so the adjusted benchmark return must differ from the raw one by exactly the factor.
+    day = date(2026, 10, 12)
+    event = CorporateActionEvent(
+        symbol=BENCHMARK_SYMBOL, exchange="TWSE", effective_date=day, effective_at=event_market_open(day),
+        event_type="par_change", previous_close=203.0, reference_price=101.5, factor=0.5,
+        cash_dividend=None, free_share_ratio=None, reduction_ratio=None, source="TWTCAU", source_url="u",
+        retrieved_at=AFTER_CLOSE, status="verified")
+    t = _tracker(tmp_path, coverage=(*FULL[:2], (event,)), drop={(BENCHMARK_SYMBOL, date(2026, 10, 8))})
+    t.freeze({**_snapshot(), "TPEX": []}, recorded_at=AFTER_CLOSE)
+    h5 = t.report()["days"][0]["h5"]
+    assert h5["status"] == "available"
+    assert h5["benchmark_return"] == pytest.approx(204 / (200 * 0.5) - 1)
+
+
 def test_summary_ignores_unavailable_benchmark_days_and_other_definitions(tmp_path, monkeypatch):
     monkeypatch.setattr(tracking, "MIN_DAYS", 1)
     t = _tracker(tmp_path, drop={(BENCHMARK_SYMBOL, date(2026, 10, 7))})
