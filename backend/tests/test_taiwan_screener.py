@@ -488,5 +488,7 @@ def test_vol_ratio_5d_excludes_today_from_the_baseline(screener_service, tmp_sto
     hist = tmp_store.read_range(["2330.TWSE"], date(2026, 7, 1), date(2026, 12, 31)).sort("date")
     volumes = hist["volume"].to_list()
     expected = volumes[-1] / (sum(volumes[-6:-1]) / 5)
-    row = screener_service._compute_batch_indicators(["2330.TWSE"]).row(0, named=True)
+    indicators, status = screener_service._compute_batch_indicators(["2330.TWSE"])
+    assert status == "unavailable"  # no verified corporate-action coverage in this store
+    row = indicators.row(0, named=True)
     assert row["vol_ratio_5d"] == pytest.approx(expected)

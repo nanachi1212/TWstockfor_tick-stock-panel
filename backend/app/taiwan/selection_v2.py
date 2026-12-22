@@ -112,6 +112,7 @@ def strategy_readiness(
     risk_source_status: str | None,
     revenue_evidence_status: str | None = None,
     revenue_mismatch_count: int = 0,
+    price_adjustment_status: str | None = None,
 ) -> tuple[str, list[str], dict[str, int]]:
     """Return global readiness without turning missing data into candidates."""
     if strategy_id == "trend_liquidity_v1":
@@ -122,6 +123,8 @@ def strategy_readiness(
         reasons.append("行情覆蓋未驗證")
     if risk_source_status != "available":
         reasons.append("事件風險來源未完整")
+    if price_adjustment_status == "unavailable":
+        reasons.append("除權息還原資料未驗證")
     if strategy_id == "institutional_momentum_v1":
         available = frame.filter(
             pl.col("institutional_status").is_in(["available", "official"])
