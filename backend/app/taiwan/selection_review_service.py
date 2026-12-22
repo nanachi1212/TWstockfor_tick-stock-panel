@@ -94,6 +94,13 @@ def _storage_path() -> Path:
 _ENTRY_RECHECK_WINDOW = timedelta(days=4)
 
 
+def _first_time(seen: set, key: tuple) -> bool:
+    if key in seen:
+        return False
+    seen.add(key)
+    return True
+
+
 class TaiwanSelectionReviewService:
     """Service for managing screener snapshots and calculating review horizons."""
 
@@ -1560,15 +1567,19 @@ class TaiwanSelectionReviewService:
             all_ret_20d: list[float] = []
             all_excess_5d: list[float] = []
             all_excess_20d: list[float] = []
+            # Saving the same day's list again is not another observation of the same stock.
+            counted: set[tuple[int, str, str]] = set()
 
             for s in snapshots:
                 rev = self.review_snapshot(stored[s.snapshot_id])
                 for item in rev.evaluated_items:
-                    if item.h5d_status == "completed" and item.h5d_raw_return_pct is not None:
+                    if (item.h5d_status == "completed" and item.h5d_raw_return_pct is not None
+                            and _first_time(counted, (5, s.as_of_date, item.symbol))):
                         all_ret_5d.append(item.h5d_raw_return_pct)
                         if item.h5d_excess_pct is not None:
                             all_excess_5d.append(item.h5d_excess_pct)
-                    if item.h20d_status == "completed" and item.h20d_raw_return_pct is not None:
+                    if (item.h20d_status == "completed" and item.h20d_raw_return_pct is not None
+                            and _first_time(counted, (20, s.as_of_date, item.symbol))):
                         all_ret_20d.append(item.h20d_raw_return_pct)
                         if item.h20d_excess_pct is not None:
                             all_excess_20d.append(item.h20d_excess_pct)
@@ -1615,6 +1626,8 @@ class TaiwanSelectionReviewService:
 
         cond_ret_5d: dict[str, list[float]] = {}
         cond_ret_20d: dict[str, list[float]] = {}
+        # One stock on one day is one sample per condition, however many lists or strategies saved it.
+        counted: set[tuple[int, str, str, str]] = set()
 
         for s in raw_list:
             if s.record_type != "research":
@@ -1626,9 +1639,11 @@ class TaiwanSelectionReviewService:
                     cleaned_reason = reason.strip()
                     if not cleaned_reason:
                         continue
-                    if item.h5d_status == "completed" and item.h5d_raw_return_pct is not None:
+                    if (item.h5d_status == "completed" and item.h5d_raw_return_pct is not None
+                            and _first_time(counted, (5, s.as_of_date, item.symbol, cleaned_reason))):
                         cond_ret_5d.setdefault(cleaned_reason, []).append(item.h5d_raw_return_pct)
-                    if item.h20d_status == "completed" and item.h20d_raw_return_pct is not None:
+                    if (item.h20d_status == "completed" and item.h20d_raw_return_pct is not None
+                            and _first_time(counted, (20, s.as_of_date, item.symbol, cleaned_reason))):
                         cond_ret_20d.setdefault(cleaned_reason, []).append(item.h20d_raw_return_pct)
 
         all_conditions = set(cond_ret_5d.keys()) | set(cond_ret_20d.keys())

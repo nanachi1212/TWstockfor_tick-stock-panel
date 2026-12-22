@@ -444,8 +444,9 @@ def test_list_and_stats_parse_the_snapshot_file_once_per_request(
     assert {item.h5d_avg_return_pct for item in listed} == {5.0}
 
     parses.clear()
-    assert review_service.get_strategy_reviews()[0].evaluated_picks_5d == 2
-    assert review_service.get_condition_reviews()[0].sample_count_5d == 3
+    # The list saved twice, and the same pick under a second strategy, stay one sample each.
+    assert [s.evaluated_picks_5d for s in review_service.get_strategy_reviews()] == [1, 1]
+    assert review_service.get_condition_reviews()[0].sample_count_5d == 1
     assert len(parses) == 2  # one per request
 
     scans.clear()
