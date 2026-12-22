@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import contextlib
 import json
-import os
 import sqlite3
 from datetime import date, datetime, timedelta
 
@@ -151,20 +150,78 @@ def test_compact_failure_leaves_ledger_untouched(ledger, monkeypatch, failure):
         monkeypatch.setattr(compact_live_store, "pack_snapshot", lambda text: pack_snapshot(text + " "))
         expected = pytest.raises(ValueError, match="differs")
     else:
-        replace = os.replace
+        def fail(src, dst):
+            # The ledger never goes missing: a connection would recreate it empty.
+            assert source.read_bytes() == original
+            raise OSError("disk unavailable")
 
-        def fail_second(src, dst):
-            if str(src).endswith(".tmp"):
-                raise OSError("disk unavailable")
-            replace(src, dst)
-
-        monkeypatch.setattr(compact_live_store.os, "replace", fail_second)
+        monkeypatch.setattr(compact_live_store.os, "replace", fail)
         expected = pytest.raises(OSError, match="disk unavailable")
     with expected:
         compact(store.root, apply=True)
     assert source.read_bytes() == original
     assert {p.name for p in store.root.glob("*sqlite3*")} == {"signals.sqlite3"}
     assert not list(store.root.glob(".compact-*"))
+
+
+@pytest.mark.parametrize("hard_links", [True, False])
+def test_mixed_ledger_with_conflicts_compacts_and_reverts_for_older_releases(ledger, monkeypatch, hard_links):
+    store, clock = ledger
+    model = LiveModel()
+    if not hard_links:
+        def unsupported(src, dst):
+            raise OSError("hard links unsupported")
+        monkeypatch.setattr(compact_live_store.os, "link", unsupported)
+    insert_legacy(store, DAYS[0])
+    with store._connect() as db:
+        db.execute("INSERT INTO conflicts VALUES (?,?,?,?,?)",
+                   (model.key, DAYS[0].isoformat(), "legacy", '{"note":"舊衝突"}', "then"))
+    clock[0] += timedelta(days=1)
+    store.freeze(LiveSignalBatch(model, DAYS[1], snapshot(model, DAYS[1])))
+    with pytest.raises(LiveConflictError):
+        store.freeze(LiveSignalBatch(model, DAYS[1], snapshot(model, DAYS[1], "changed")))
+    query = "SELECT snapshot FROM runs UNION ALL SELECT payload FROM conflicts"
+    decoded = [unpack_snapshot(row[0]) for row in raw(store, query)]
+    runs = store.list_runs()
+
+    assert compact(store.root, apply=True)["rows"]["conflicts"] == 2
+    assert {type(row[0]) for row in raw(store, query)} == {bytes}
+    assert compact(store.root, apply=True, revert=True)["original"] == "signals.sqlite3.prerevert"
+    # Releases before compression select these columns as plain JSON text.
+    assert [row[0] for row in raw(store, query)] == decoded
+    assert raw(store, "SELECT json_extract(snapshot,'$.signals[0].symbol') FROM runs") == [("2330.TWSE",)] * 2
+    assert store.list_runs() == runs
+
+
+def test_compact_refuses_an_unfinished_transaction(ledger):
+    store, _ = ledger
+    insert_legacy(store, DAYS[0])
+    (store.root / "signals.sqlite3-journal").write_bytes(b"pending")
+    with pytest.raises(RuntimeError, match="unfinished transaction"):
+        compact(store.root, apply=True)
+
+
+def test_export_refuses_a_backup_that_could_not_be_restored(ledger, tmp_path, monkeypatch):
+    store, _ = ledger
+    store.freeze(LiveSignalBatch(LiveModel(), DAYS[0], snapshot(LiveModel(), DAYS[0])))
+    home = tmp_path / "user_data"
+    home.mkdir()
+    size = len(dt.build_backup(["research_tracking"], user_dir=home))
+    for limit, value in (("MAX_ARCHIVE_BYTES", size // 2), ("MAX_TOTAL_UNCOMPRESSED", 1024)):
+        with monkeypatch.context() as patch, pytest.raises(dt.TransferError, match="可還原的大小上限"):
+            patch.setattr(dt, limit, value)
+            dt.build_backup(["research_tracking"], user_dir=home)
+
+
+def test_damaged_compressed_snapshot_is_not_restorable(ledger):
+    store, _ = ledger
+    store.freeze(LiveSignalBatch(LiveModel(), DAYS[0], snapshot(LiveModel(), DAYS[0])))
+    with contextlib.closing(sqlite3.connect(store.root / "signals.sqlite3")) as db:
+        db.execute("DROP TRIGGER immutable_runs_UPDATE")
+        db.execute("UPDATE runs SET snapshot=substr(snapshot,1,length(snapshot)-8)")
+        db.commit()
+        data = db.serialize()
+    assert dt._validate_entry("research_tracking", "live_quant/signals.sqlite3", data)
 
 
 def test_backup_round_trip_keeps_compressed_runs_and_marks_format(ledger, tmp_path):

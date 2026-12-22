@@ -443,6 +443,10 @@ def resolve_categories(preset: str | None, categories: list[str] | None) -> list
     return list(PRESETS[preset])
 
 
+def _exceeds_content_limits(infos: list[zipfile.ZipInfo]) -> bool:
+    return len(infos) > MAX_ENTRIES or sum(i.file_size for i in infos) > MAX_TOTAL_UNCOMPRESSED
+
+
 def build_backup(
     categories: list[str],
     *,
@@ -515,6 +519,10 @@ def build_backup(
                 "ai_key_profiles_secrets": _read_json_file(user_dir / "ai_key_profiles_secrets.json", {}),
             }
             zf.writestr("secrets.enc", _encrypt(payload, password or "", _canonical(manifest)))
+        oversized = _exceeds_content_limits(zf.infolist())
+    # 與 parse_backup 相同的上限: 還原不了的備份不可匯出成功。
+    if oversized or buf.tell() > MAX_ARCHIVE_BYTES:
+        raise TransferError("備份內容超過可還原的大小上限, 請取消勾選「排行與 Quant 追蹤紀錄」後再匯出")
     logger.info("device transfer: exported %d files, categories=%s, secrets=%s",
                 len(entries), manifest_categories, include_secrets)
     return buf.getvalue()
@@ -588,7 +596,7 @@ def parse_backup(archive: bytes) -> ParsedBackup:
         raise TransferError("不是有效的 .twstock-backup 檔案") from e
     with zf:
         infos = zf.infolist()
-        if len(infos) > MAX_ENTRIES or sum(i.file_size for i in infos) > MAX_TOTAL_UNCOMPRESSED:
+        if _exceeds_content_limits(infos):
             raise TransferError("備份檔內容過大")
         names = {i.filename for i in infos}
         if "manifest.json" not in names:
