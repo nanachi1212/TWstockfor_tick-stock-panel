@@ -48,6 +48,7 @@ from app.taiwan.daily_brief_models import (
 )
 from app.taiwan.daily_store import TaiwanDailyStore
 from app.taiwan.events_service import get_event_service
+from app.taiwan.evidence_units import LOTS_NOTE, TWD_100M_NOTE, shares_to_lots, twd_to_100m
 from app.taiwan.industry_intelligence import TaiwanIndustryIntelligenceService
 from app.taiwan.market_intelligence import TaiwanMarketIntelligenceService
 from app.taiwan.market_sentiment_service import get_market_sentiment_service
@@ -85,6 +86,23 @@ def _normalize_percentage_units(brief: DeterministicDailyBrief) -> Deterministic
             candidate.change_pct *= 100
     normalized.schema_version = 2
     return normalized
+
+
+def _prompt_facts(brief: DeterministicDailyBrief) -> dict[str, Any]:
+    """Brief as sent to the AI: share counts in lots and turnover in 億元, converted here and not by the model."""
+    facts = brief.model_dump()
+    market = facts["market"]
+    for field in ("foreign_net", "investment_trust_net", "dealer_net", "total_institutional_net"):
+        market[field] = shares_to_lots(market[field])
+    market["institutional_unit"] = "lots"
+    market["institutional_scope"] = "上市＋上櫃逐檔法人買賣超股數加總（已換算成張，不是金額；不是交易所公布的金額統計）"
+    market["total_turnover"] = twd_to_100m(market["total_turnover"])
+    market["units"] = f"total_turnover {TWD_100M_NOTE}；四個法人買賣超欄位{LOTS_NOTE}。"
+    for items in (facts["watchlist"]["quant_leaders"], facts["watchlist"]["unusual_volume"]):
+        for item in items:
+            item["volume"] = shares_to_lots(item["volume"])
+    facts["watchlist"]["units"] = f"volume {LOTS_NOTE}。"
+    return facts
 
 
 def _saved_brief_view(entry: SavedDailyBrief) -> SavedDailyBrief:
@@ -527,7 +545,7 @@ class TaiwanDailyBriefService:
             "絕對不得寫成持股為 0、清單為空或無持股；只有 status 為 empty 才可說目前沒有持股。\n"
             "8. 市場廣度：上漲家數多於下跌家數時不得稱為普跌；指數下跌但上漲家數較多時，應描述為權值股拖累、市場廣度並未全面轉弱。\n"
             "9. 沒有歷史均量與量比時，不得宣稱成交量異常；沒有漲跌幅時不得判斷多空。\n"
-            "10. 法人：market.foreign_net 等欄位是 institutional_scope 所述的「逐檔買賣超股數加總」，單位是股（可換算為張），"
+            "10. 法人：market.foreign_net 等欄位是 institutional_scope 所述的「逐檔買賣超股數加總」，已換算成張，直接寫「張」，不得再換算或寫成「萬張」；"
             "絕對不得寫成元、億元或任何金額，也不得與個股法人或交易所公布的金額統計混用；必須寫出 institutional_as_of，"
             "institutional_stale 為 true 或 null（資料日不明）時都不得說成今日。\n"
             "11. 量化分數：引用 quant_score 時必須同時寫出 score_scale、score_session 與 score_model；"
@@ -544,7 +562,7 @@ class TaiwanDailyBriefService:
             "16. 候選：candidates.live_quant_status 為 no_run 或 unavailable 時，必須說明 Live Quant 資料不足，"
             "new_top10 與 dropped_top10 的空清單不代表沒有新入選或掉出。\n"
             "17. 自選：watchlist.quant_leaders 只是自選清單前 5 檔，不是量化排名；watchlist.unusual_volume 只是成交量"
-            "超過 100 萬股的自選股，沒有歷史均量比較，不得稱為量能異常。持股 change_pct 是相對平均成本的累計報酬（百分點），不是當日漲跌。\n"
+            "超過 1,000 張的自選股，沒有歷史均量比較，不得稱為量能異常。持股 change_pct 是相對平均成本的累計報酬（百分點），不是當日漲跌。\n"
             "15. 產業與候選股的 change_pct 已統一為百分點，2.0 代表 +2%、-10.0 代表 -10%，不得再乘 100；advance_ratio 仍為比例。\n"
             "5. 必須嚴格輸出合法的 JSON 物件，格式鍵名固定如下：\n"
             "{\n"
@@ -559,7 +577,7 @@ class TaiwanDailyBriefService:
             "}"
         )
 
-        user_content = json.dumps(brief.model_dump(), ensure_ascii=False, indent=2)
+        user_content = json.dumps(_prompt_facts(brief), ensure_ascii=False, indent=2)
 
         messages = [
             {"role": "system", "content": system_prompt},

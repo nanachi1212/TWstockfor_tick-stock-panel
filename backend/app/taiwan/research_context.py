@@ -192,11 +192,24 @@ class MarginContextEvidence(BaseModel):
     meta: EvidenceMeta
 
 
+def _quarter_label(period_end: str | None) -> str | None:
+    """Statement period end (2026-09-30) -> 2026Q3."""
+    if not period_end:
+        return None
+    try:
+        day = date.fromisoformat(period_end[:10])
+    except ValueError:
+        return None
+    return f"{day.year}Q{(day.month - 1) // 3 + 1}"
+
+
 class FundamentalsContextEvidence(BaseModel):
     """Point-in-time financial statements, revenue, and valuation (KNOWN)."""
 
     status: str = "unavailable"  # available, unavailable, not_applicable
-    as_of_period: str | None = None
+    as_of_period: str | None = None  # legacy: revenue announcement month start, or the EPS quarter without revenue
+    revenue_month: str | None = None  # month the monthly revenue belongs to, YYYY-MM
+    eps_quarter: str | None = None  # quarter of latest_eps and the statement amounts, e.g. 2026Q3
     available_at: str | None = None
     pe: float | None = None
     pb: float | None = None
@@ -721,6 +734,8 @@ class TaiwanStockResearchContextService:
             rev_mom = None
             rev_yoy = None
             as_of_period = None
+            revenue_month = None
+            eps_quarter = None
 
             if rev_cached and rev_cached.get("data"):
                 rev_data = TaiwanFundamentalChipsService._process_month_revenue(
@@ -730,6 +745,7 @@ class TaiwanStockResearchContextService:
                     latest_rev = rev_data.latest_revenue
                     rev_mom = rev_data.mom
                     rev_yoy = rev_data.yoy
+                    revenue_month = rev_data.latest_year_month
                     as_of_period = rev_data.meta.trade_date if rev_data.meta else None
 
             latest_eps = None
@@ -749,6 +765,7 @@ class TaiwanStockResearchContextService:
                 op_income = financial.operating_income
                 net_income = financial.net_income
                 as_of_period = as_of_period or financial.quarter
+                eps_quarter = _quarter_label(financial.quarter)
 
             valuation = TaiwanFundamentalChipsService.historical_valuation(
                 inst.symbol, inst.exchange, target, self.finmind_cache.get("TaiwanValuation", inst.symbol),
@@ -763,6 +780,8 @@ class TaiwanStockResearchContextService:
             fund_evidence = FundamentalsContextEvidence(
                 status="available" if fund_avail else "unavailable",
                 as_of_period=as_of_period,
+                revenue_month=revenue_month,
+                eps_quarter=eps_quarter,
                 pe=pe,
                 pb=pb,
                 dividend_yield=dividend_yield,
