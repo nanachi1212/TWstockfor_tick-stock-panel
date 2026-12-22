@@ -348,7 +348,8 @@ def test_aggregate_partitions_match_the_dates_marked_current(monkeypatch):
 
     assert snapshot.trade_date == daily_day.isoformat()
     assert snapshot.institutional.trade_date == expected.isoformat()
-    assert snapshot.institutional.status == "current"
+    # The day fell back to a date without an official census: the sum covers only known members.
+    assert snapshot.institutional.status == "partial"
     assert snapshot.margin.trade_date == expected.isoformat()
     assert snapshot.margin.status == "current"
     mock_inst.read_range.assert_called_once_with(["A.TWSE"], expected, expected)

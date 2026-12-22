@@ -512,6 +512,8 @@ class TaiwanMarketIntelligenceService:
             it_net = _complete_sum(inst_df, "investment_trust_net")
             d_net = _complete_sum(inst_df, "dealer_net")
             inst_status = _aggregate_status(inst_as_of, expected, f_net, it_net, d_net)
+            if inst_status == "current" and universe_status != "verified":
+                inst_status = "partial"  # an incomplete stock/ETF list leaves some flows out of the sum
             tot_net = f_net + it_net + d_net if f_net is not None and it_net is not None and d_net is not None else None
             inst_agg = InstitutionalMarketAggregate(
                 trade_date=str(inst_as_of),
