@@ -208,15 +208,21 @@ def test_rotation_takes_missing_turnover_from_the_exchange_snapshot(research):
     pl.read_parquet(path).filter(pl.col("symbol") == "2330.TWSE").write_parquet(path)
     assert rotation(research).get_rotation(day).industries[0].turnover_share.value is None
 
-    def publish(code):
+    def publish(code, amount=1.0):
         evidence.write("TPEX", day, [{"date": day, "raw_code": code, "exchange": "TPEX", "observed": True,
-                                      "source": "test", "close": 1.0, "volume": 1.0, "amount": 1.0}])
+                                      "source": "test", "close": 1.0, "volume": 1.0, "amount": amount}])
+
+    publish("8069", None)  # listed with a blank amount: unknown, not zero
+    assert rotation(research).get_rotation(day).industries[0].turnover_share.value is None
 
     publish("8069")  # traded, but absent from the daily store
     assert rotation(research).get_rotation(day).industries[1].turnover_share.value == pytest.approx(1 / 101, abs=1e-6)
     publish("9999")  # the exchange published the day without it: suspended
-    a, b = rotation(research).get_rotation(day).industries
+    snapshot = rotation(research).get_rotation(day)
+    a, b = snapshot.industries
     assert (a.turnover_share.value, b.turnover_share.value) == (1.0, 0.0)
+    assert "observed_universe:amount_TWD_or_not_traded" in a.turnover_share.source
+    assert snapshot.benchmark_coverage_20d == 0.5
     assert a.turnover_share.status == a.turnover_share_delta_pp.status == "available"
 
 

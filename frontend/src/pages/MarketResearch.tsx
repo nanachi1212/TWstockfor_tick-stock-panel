@@ -64,9 +64,9 @@ function InstitutionalTable({ rows, investor, unit }: { rows: InstitutionalStati
   </div>
 }
 
-function Rotation({ rows }: { rows: IndustryRotationRow[] }) {
+function Rotation({ rows, benchmarkCoverage }: { rows: IndustryRotationRow[]; benchmarkCoverage: number }) {
   const chart = useChartTheme()
-  const points = rotationPoints(rows)
+  const points = rotationPoints(rows, benchmarkCoverage)
   const textColor = chart.text
   const option = {
     animation: false, backgroundColor: 'transparent', textStyle: { color: textColor },
@@ -82,7 +82,7 @@ function Rotation({ rows }: { rows: IndustryRotationRow[] }) {
       <div className="grid grid-cols-2 gap-2 text-xs text-secondary"><span>左上：落後、資金增加</span><span className="text-right">右上：領先、資金增加</span></div>
       {points.length ? <ReactECharts echarts={echarts} option={option} style={{ height: 390 }} /> : <p className="py-12 text-center text-muted">完整資料不足，尚無可繪製的產業。</p>}
       <div className="grid grid-cols-2 gap-2 text-xs text-secondary"><span>左下：落後、資金減少</span><span className="text-right">右下：領先、資金減少</span></div>
-      <p className="mt-3 text-xs text-muted">僅繪製 20D RS 至少涵蓋九成股價、且占比變化完整的產業（{points.length}/{rows.length}）。部分資料可於下表查看。</p>
+      <p className="mt-3 text-xs text-muted">僅繪製 20D RS 在產業與全市場都至少涵蓋九成股票、且占比變化完整的產業（{points.length}/{rows.length}）。部分資料可於下表查看。</p>
     </div>
     <div className="overflow-x-auto rounded-lg border border-border"><table className="w-full text-sm md:min-w-[800px] max-md:[&_th]:px-2 max-md:[&_td]:px-2">
       <thead className="bg-elevated text-xs text-secondary"><tr>{[['產業', ''], ['5D RS', ''], ['20D RS', ''], ['當日成交值占比', 'hidden md:table-cell'], ['20D 平均占比', 'hidden md:table-cell'], ['變化（pp）', '']].map(([t, hide]) => <th key={t} className={`p-3 text-right first:text-left ${hide}`}>{t}</th>)}</tr></thead>
@@ -163,7 +163,7 @@ export function MarketResearch() {
           <InstitutionalTable rows={rows.slice((currentPage - 1) * 50, currentPage * 50)} investor={investor} unit={unit} />
           <div className="flex gap-3 items-center text-sm"><button className={inputClass} disabled={currentPage === 1} onClick={() => setPage(currentPage - 1)}>上一頁</button><span>{currentPage}/{Math.max(1, Math.ceil(rows.length / 50))}</span><button className={inputClass} disabled={currentPage * 50 >= rows.length} onClick={() => setPage(currentPage + 1)}>下一頁</button></div>
         </>}
-        {tab.id === 'rotation' && rotation.data && !rotation.isError && <Rotation rows={rotation.data.industries} />}
+        {tab.id === 'rotation' && rotation.data && !rotation.isError && <Rotation rows={rotation.data.industries} benchmarkCoverage={rotation.data.benchmark_coverage_20d} />}
         {tab.id === 'heatmap' && heatmap.data && !heatmap.isError && <MarketHeatmap data={heatmap.data} />}
         {tab.id === 'groups' && groups.data && !groups.isError && <GroupRankingTab data={groups.data} />}
         {tab.id === 'patterns' && patterns.data && !patterns.isError && <PatternScanTab data={patterns.data} />}
