@@ -6,7 +6,7 @@ import { api } from '@/lib/api'
 import { storage } from '@/lib/storage'
 import { PortfolioPanel } from './Portfolio'
 
-vi.mock('@/lib/api', () => ({ api: { taiwanQuotes: vi.fn(), taiwanTransactionTax: vi.fn(), taiwanPortfolioInstrument: vi.fn(), taiwanSearch: vi.fn(), watchlistList: vi.fn(), watchlistBatchAdd: vi.fn(), portfolioImportFiles: vi.fn(), alertsList: vi.fn(), portfolioAutoSyncSet: vi.fn(), portfolioAutoSyncGet: vi.fn(), portfolioImportRead: vi.fn() } }))
+vi.mock('@/lib/api', () => ({ api: { taiwanQuotes: vi.fn(), taiwanPortfolioShareChanges: vi.fn(), taiwanTransactionTax: vi.fn(), taiwanPortfolioInstrument: vi.fn(), taiwanSearch: vi.fn(), watchlistList: vi.fn(), watchlistBatchAdd: vi.fn(), portfolioImportFiles: vi.fn(), alertsList: vi.fn(), portfolioAutoSyncSet: vi.fn(), portfolioAutoSyncGet: vi.fn(), portfolioImportRead: vi.fn() } }))
 vi.mock('@/components/quant/TodaySelection', () => ({ useTodayQuantSelection: () => ({ signals: [], loading: false, error: false, validRun: null }) }))
 
 function renderPortfolio(props: Parameters<typeof PortfolioPanel>[0] = {}) {
@@ -28,6 +28,7 @@ async function fillTrade({ shares, price }: { shares: string; price: string }) {
 
 beforeEach(() => {
   vi.mocked(api.taiwanQuotes).mockResolvedValue({ quotes: [], count: 0 })
+  vi.mocked(api.taiwanPortfolioShareChanges).mockResolvedValue({ status: 'verified', covered_from: '2015-01-05', as_of: '2099-12-31', events: [] })
   vi.mocked(api.taiwanSearch).mockResolvedValue({ count: 1, results: [{ code: '2330', symbol: '2330.TWSE', name: '台積電', exchange: 'TWSE', instrument_type: 'stock', is_supported: true }] })
   vi.mocked(api.watchlistBatchAdd).mockResolvedValue({ symbols: [], added: 1 })
   vi.mocked(api.portfolioAutoSyncGet).mockResolvedValue({ path: null, name: null, modified: null })
@@ -366,6 +367,27 @@ describe('Portfolio UI', () => {
     renderPortfolio()
     expect(await screen.findByText('台積電')).toBeInTheDocument()
     expect(screen.getByText('10')).toBeInTheDocument()
+  })
+
+  it('withholds market value and P/L while a held stock still carries its pre-split share count', async () => {
+    storage.portfolioTransactions.set([{
+      id: 'split', symbol: '0050.TWSE', name: '元大台灣50', side: 'buy', shares: 1000,
+      price: 180, fee: 0, date: '2025-05-02', createdAt: '2025-05-02T02:00:00.000Z',
+    }])
+    vi.mocked(api.taiwanQuotes).mockResolvedValue({ quotes: [{
+      symbol: '0050.TWSE', name: '元大台灣50', last_price: 50, prev_close: 49, change: 1,
+      change_pct: 2.04, source_meta: { is_stale: false },
+    } as any], count: 1 })
+    vi.mocked(api.taiwanPortfolioShareChanges).mockResolvedValue({ status: 'verified', covered_from: '2015-01-05', as_of: '2026-10-14', events: [{
+      symbol: '0050.TWSE', date: '2025-06-18', kind: 'restated', event_type: 'par_change', verified: true, bonus_ratio: null,
+    }] })
+    renderPortfolio()
+
+    expect(await screen.findByText(/2025-06-18 分割或面額變更後，成交紀錄仍是舊股數/)).toBeInTheDocument()
+    expect(api.taiwanPortfolioShareChanges).toHaveBeenCalledWith(['0050.TWSE'], '2025-05-02')
+    expect(screen.getAllByText('股數待更新').length).toBeGreaterThan(0)
+    expect(screen.queryByText('NT$50,000.00')).not.toBeInTheDocument()
+    expect(screen.queryByText(/130,000/)).not.toBeInTheDocument()
   })
 
   it('prefills a reminder from the quote shown on the stock detail page', async () => {

@@ -320,6 +320,46 @@ def get_taiwan_portfolio_analytics(payload: PortfolioAnalyticsIn):
     return PortfolioAnalyticsService().analyze(holdings)
 
 
+@router.get("/portfolio/share-changes")
+def get_taiwan_portfolio_share_changes(symbols: str, since: dt_date):
+    """Official events after ``since`` that change how many shares a holder owns.
+
+    The browser ledger records trades only, so a holding opened before such an event
+    has a stale share count: ``restated`` events (split, reduction) also change the price
+    basis, a ``bonus`` event (stock dividend) only adds shares at no cost.
+
+    ``verified`` is false for an observation the official sources do not settle. The
+    checked window is ``covered_from``..``as_of``; ``partial`` means it starts too late.
+    """
+    from app.taiwan.corporate_actions import CorporateActionStore
+
+    wanted: set[str] = set()
+    for item in symbols.split(",")[:200]:
+        try:
+            wanted.add(parse_symbol(item).canonical)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"invalid Taiwan symbol: {item}") from exc
+    coverage = CorporateActionStore().read_verified_coverage()
+    if coverage is None:
+        return {"status": "unavailable", "covered_from": None, "as_of": None, "events": []}
+    covered_from, as_of, recorded = coverage
+    events = []
+    for event in recorded:
+        if event.symbol not in wanted or event.effective_date <= since:
+            continue
+        if event.event_type in {"par_change", "capital_reduction"}:
+            kind = "restated"
+        elif event.free_share_ratio:
+            kind = "bonus"
+        else:
+            continue
+        events.append({"symbol": event.symbol, "date": event.effective_date.isoformat(), "kind": kind,
+                       "event_type": event.event_type, "verified": event.status == "verified",
+                       "bonus_ratio": event.free_share_ratio if kind == "bonus" else None})
+    return {"status": "partial" if covered_from > since else "verified",
+            "covered_from": covered_from.isoformat(), "as_of": as_of.isoformat(), "events": events}
+
+
 @router.get("/transaction-tax")
 def get_taiwan_transaction_tax(
     symbol: str,

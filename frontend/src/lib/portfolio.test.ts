@@ -7,6 +7,9 @@ import {
   parsePortfolioImport,
   registeredHoldingsSummary,
   type PortfolioTransaction,
+  pendingShareChanges,
+  shareChangeCoverageNote,
+  shareChangeNote,
 } from './portfolio'
 
 function transaction(side: 'buy' | 'sell', shares: number, price: number, fee = 0, date = '2026-09-24', tax = 0, tradeTime = side === 'buy' ? '09:00' : '10:00'): PortfolioTransaction {
@@ -295,4 +298,48 @@ it('preserves unpadded import dates and rejects an invalid explicit date', () =>
   expect(result.rows.map(row => [row.code, row.date])).toEqual([['2330', '2026-09-03'], ['2317', '2026-11-18']])
   expect(result.errors).toHaveLength(1)
   expect(result.errors[0]).toContain('0050')
+})
+
+describe('share changes the ledger has not recorded', () => {
+  const buy = (date: string, createdAt = `${date}T02:00:00.000Z`) => ({
+    id: date, symbol: '0050.TWSE', name: '元大台灣50', side: 'buy' as const, shares: 1000, price: 180, fee: 0, date, createdAt,
+  })
+  const split = { symbol: '0050.TWSE', date: '2025-06-18', kind: 'restated' as const, event_type: 'par_change', verified: true, bonus_ratio: null }
+
+  it('flags only holdings bought before the official event', () => {
+    expect(pendingShareChanges([buy('2025-05-02')], '0050.TWSE', [split])).toEqual([{ ...split, certain: true }])
+    expect(pendingShareChanges([buy('2025-06-18')], '0050.TWSE', [split])).toEqual([])
+    expect(pendingShareChanges([buy('2025-05-02')], '2330.TWSE', [split])).toEqual([])
+  })
+
+  it('ignores an event that a fully closed earlier holding went through', () => {
+    const sold = { ...buy('2025-05-20'), id: 'sold', side: 'sell' as const, tax: 0 }
+    expect(pendingShareChanges([buy('2025-05-02'), sold, buy('2025-07-01')], '0050.TWSE', [split])).toEqual([])
+  })
+
+  it('only asks for a check when the trade was entered after the event', () => {
+    const [change] = pendingShareChanges([buy('2025-05-02', '2025-08-01T02:00:00.000Z')], '0050.TWSE', [split])
+    expect(change.certain).toBe(false)
+    expect(shareChangeNote('元大台灣50', change, 4000)).toContain('請確認登錄的股數')
+  })
+
+  it('never treats an unsettled official observation as a known split', () => {
+    const [change] = pendingShareChanges([buy('2025-05-02')], '0050.TWSE', [{ ...split, verified: false }])
+    expect(change.certain).toBe(false)
+    expect(shareChangeNote('甲', change, 1000)).toContain('尚未確認')
+  })
+
+  it('says which part of the holding period was not checked', () => {
+    const checked = { status: 'verified' as const, covered_from: '2025-07-01', as_of: '2025-08-01', events: [] }
+    expect(shareChangeCoverageNote(checked, false, '2025-08-01')).toBeNull()
+    expect(shareChangeCoverageNote(checked, false, '2025-08-04')).toContain('已檢查至 2025-08-01')
+    expect(shareChangeCoverageNote({ ...checked, status: 'partial' }, false, '2025-08-01')).toContain('2025-07-01 至 2025-08-01')
+    expect(shareChangeCoverageNote(undefined, true, '2025-08-01')).toContain('無法確認')
+  })
+
+  it('states the bonus shares the ledger leaves out', () => {
+    const bonus = { symbol: '0050.TWSE', date: '2025-08-01', kind: 'bonus' as const, event_type: 'ex_right', verified: true, bonus_ratio: 0.05 }
+    const [change] = pendingShareChanges([buy('2025-07-02')], '0050.TWSE', [bonus])
+    expect(shareChangeNote('甲', change, 1000)).toContain('約 50 股')
+  })
 })

@@ -14,12 +14,16 @@ import { Modal } from '@/components/Modal'
 import {
   buildPortfolioPositions,
   createPortfolioTransaction,
+  holdingOpenedOn,
   isSupportedPortfolioInstrument,
   isTaiwanPortfolioSymbol,
   isPortfolioTransaction,
   parsePortfolioImport,
+  pendingShareChanges,
   PORTFOLIO_CHANGED,
   readPortfolioLedger,
+  shareChangeCoverageNote,
+  shareChangeNote,
   type PortfolioSide,
   type PortfolioTransaction,
 } from '@/lib/portfolio'
@@ -361,6 +365,21 @@ export function PortfolioPanel({ symbol, name, quote: detailQuote, change: detai
   const targetPosition = symbol ? positions.find(position => position.symbol === symbol.toUpperCase()) : undefined
   const targetLedgerPosition = symbol ? ledgerPositions.find(position => position.symbol === symbol.toUpperCase()) : undefined
   const shownPositions = symbol ? (targetPosition ? [targetPosition] : []) : positions
+  const openedOn = shownPositions.map(position => holdingOpenedOn(transactions, position.symbol) ?? todayTaipei())
+  const shareChangesSince = openedOn.reduce((oldest, day) => day < oldest ? day : oldest, todayTaipei())
+  const shownSymbols = shownPositions.map(position => position.symbol)
+  const shareChanges = useQuery({
+    queryKey: QK.portfolioShareChanges(shownSymbols.join(','), shareChangesSince),
+    queryFn: () => api.taiwanPortfolioShareChanges(shownSymbols, shareChangesSince),
+    enabled: shownSymbols.length > 0,
+    staleTime: 60 * 60_000,
+  })
+  const pendingChanges = shownPositions.flatMap(position =>
+    pendingShareChanges(transactions, position.symbol, shareChanges.data?.events ?? []).map(change => ({ position, change })))
+  const staleShares = new Set(pendingChanges.filter(({ change }) => change.kind === 'restated' && change.certain)
+    .map(({ position }) => position.symbol))
+  const hasStaleShares = staleShares.size > 0
+  const shareCoverageNote = shareChangeCoverageNote(shareChanges.data, shareChanges.isError, todayTaipei())
   const allocationWeights = new Map(allocation?.status === 'available'
     ? allocation.positions?.map(position => [position.symbol, position.weight]) : [])
   const showAllocationWeights = !symbol && allocationWeights.size > 0
@@ -388,7 +407,8 @@ export function PortfolioPanel({ symbol, name, quote: detailQuote, change: detai
     const eventDate = taipeiDate(event.ts)
     return symbols.includes(event.symbol ?? '') && eventDate === today
   }).length
-  const unavailableQuoteValue = quoteFetchFailed ? '行情更新失敗' : '報價不完整'
+  const totalsUnavailable = hasMissingQuote || hasStaleShares
+  const unavailableQuoteValue = quoteFetchFailed ? '行情更新失敗' : hasMissingQuote ? '報價不完整' : '股數待更新'
 
   return (
     <section id={symbol ? 'portfolio' : undefined} className="rounded-2xl border border-border bg-surface p-4 space-y-3" aria-label={symbol ? '我的持股' : '我的持倉'}>
@@ -444,11 +464,11 @@ export function PortfolioPanel({ symbol, name, quote: detailQuote, change: detai
       )}
       {!symbol && positions.length > 0 && (
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-5 text-xs">
-          <Summary label={hasDegradedQuote ? '總市值（含非即時報價）' : '總市值'} value={hasMissingQuote ? unavailableQuoteValue : money(totalMarket)} />
+          <Summary label={hasDegradedQuote ? '總市值（含非即時報價）' : '總市值'} value={totalsUnavailable ? unavailableQuoteValue : money(totalMarket)} />
           <Summary label="總成本" value={money(totalCost)} />
-          <Summary label={hasDegradedQuote ? '未實現損益（含非即時報價）' : '未實現損益'} value={hasMissingQuote ? unavailableQuoteValue : money(totalUnrealized)} tone={hasMissingQuote ? null : totalUnrealized} />
-          <Summary label={hasDegradedQuote ? '未實現報酬率（含非即時報價）' : '未實現報酬率'} value={hasMissingQuote || totalCost === 0 ? (hasMissingQuote ? unavailableQuoteValue : '—') : signedPct(totalUnrealized / totalCost * 100)} tone={hasMissingQuote ? null : totalUnrealized} />
-          <Summary label={hasDegradedQuote ? '今日持股變化（含非即時報價）' : '今日持股變化'} value={hasMissingQuote ? unavailableQuoteValue : hasMissingDailyChange ? '報價不完整' : money(totalDailyChange)} tone={hasMissingQuote || hasMissingDailyChange ? null : totalDailyChange} />
+          <Summary label={hasDegradedQuote ? '未實現損益（含非即時報價）' : '未實現損益'} value={totalsUnavailable ? unavailableQuoteValue : money(totalUnrealized)} tone={totalsUnavailable ? null : totalUnrealized} />
+          <Summary label={hasDegradedQuote ? '未實現報酬率（含非即時報價）' : '未實現報酬率'} value={totalsUnavailable || totalCost === 0 ? (totalsUnavailable ? unavailableQuoteValue : '—') : signedPct(totalUnrealized / totalCost * 100)} tone={totalsUnavailable ? null : totalUnrealized} />
+          <Summary label={hasDegradedQuote ? '今日持股變化（含非即時報價）' : '今日持股變化'} value={totalsUnavailable ? unavailableQuoteValue : hasMissingDailyChange ? '報價不完整' : money(totalDailyChange)} tone={totalsUnavailable || hasMissingDailyChange ? null : totalDailyChange} />
           <Summary label="今日上漲 / 下跌" value={quotesLoading ? '—' : quoteFetchFailed || hasMissingDailyChange || hasStaleDailyChange ? '資料不完整' : `${dailyUpCount} / ${dailyDownCount} 檔`} />
           <Summary label="Quant Top 10 持股" value={quant.loading ? '—' : quant.error || !quant.validRun ? '無法取得' : `${quantTopCount} 檔`} />
           <Summary label="今日持股提醒" value={portfolioAlerts.isLoading ? '—' : portfolioAlerts.isError ? '無法取得' : `${portfolioAlertsToday} 則`} />
@@ -468,7 +488,8 @@ export function PortfolioPanel({ symbol, name, quote: detailQuote, change: detai
                 const meta = symbol ? quoteMeta : quote?.source_meta
                 const displayMeta = quoteFetchFailed && meta ? { ...meta, is_stale: true, status: 'stale' } : meta
                 const currentPrice = symbol ? detailQuote : quote?.last_price
-                const unrealized = currentPrice == null ? null : currentPrice * position.shares - position.costBasis
+                const sharesStale = staleShares.has(position.symbol)
+                const unrealized = currentPrice == null || sharesStale ? null : currentPrice * position.shares - position.costBasis
                 const returnPct = unrealized == null || position.costBasis === 0 ? null : unrealized / position.costBasis * 100
                 const daily = symbol ? detailChange : quote?.change
                 const dailyPct = symbol ? detailChangePct : quote?.change_pct
@@ -477,7 +498,7 @@ export function PortfolioPanel({ symbol, name, quote: detailQuote, change: detai
                   {!symbol && <td className="px-2 py-2"><Link to={`/stocks/${encodeURIComponent(position.symbol)}`} className="font-medium text-foreground hover:text-accent">{position.name}</Link><span className="ml-1 font-mono text-muted">{position.symbol}</span></td>}
                   <td className="px-2 py-2 font-mono">{position.shares.toLocaleString()}</td><td className="px-2 py-2 font-mono">{money(position.averageCost)}</td>
                   <td className="px-2 py-2 font-mono">{currentPrice == null ? <span className="text-muted">目前無法取得報價</span> : <>{money(currentPrice)}<DataQualityBadge meta={displayMeta} quoteTime={quote?.quote_time} className="ml-1" /></>}</td>
-                  <td className="px-2 py-2 font-mono">{currentPrice == null ? '—' : money(currentPrice * position.shares)}</td>
+                  <td className="px-2 py-2 font-mono">{currentPrice == null || sharesStale ? '—' : money(currentPrice * position.shares)}</td>
                   {showAllocationWeights && <td className="px-2 py-2 font-mono">{allocationWeights.has(position.symbol) ? `${(allocationWeights.get(position.symbol)! * 100).toFixed(1)}%` : '—'}</td>}
                   <td className={`px-2 py-2 font-mono ${tone(unrealized)}`}>{unrealized == null ? '—' : money(unrealized)}</td><td className={`px-2 py-2 font-mono ${tone(unrealized)}`}>{signedPct(returnPct)}</td>
                   <td className={`px-2 py-2 font-mono ${tone(daily)}`}>{daily == null ? '—' : `${money(daily)} (${signedPct(dailyPct)})`}</td>
@@ -487,6 +508,10 @@ export function PortfolioPanel({ symbol, name, quote: detailQuote, change: detai
               })}
             </tbody>
           </table>
+          {shareCoverageNote && <p className="mt-2 text-xs text-muted">{shareCoverageNote}</p>}
+          {pendingChanges.length > 0 && <ul role="status" className="mt-2 space-y-1 text-xs text-warning">
+            {pendingChanges.map(({ position, change }) => <li key={`${position.symbol}-${change.date}`}>{shareChangeNote(position.name, change, position.shares)}</li>)}
+          </ul>}
           {shownPositions.some(position => !symbol && !quoteFor(position)?.last_price) && <p className="mt-2 text-xs text-muted">部分標的目前無法取得報價，市值與損益摘要暫不顯示。</p>}
         </div>
       )}

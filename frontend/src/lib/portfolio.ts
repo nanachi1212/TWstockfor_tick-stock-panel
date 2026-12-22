@@ -173,6 +173,80 @@ export function buildPortfolioPositions(transactions: readonly PortfolioTransact
   return [...positions.values()]
 }
 
+export interface HoldingShareChange {
+  symbol: string
+  date: string
+  kind: 'restated' | 'bonus'
+  event_type: string
+  /** false：官方來源尚未能確認這筆事件。 */
+  verified: boolean
+  bonus_ratio: number | null
+}
+
+export interface HoldingShareChanges {
+  /** partial：公司行動資料的起點晚於買進日。 */
+  status: 'verified' | 'partial' | 'unavailable'
+  covered_from: string | null
+  as_of: string | null
+  events: HoldingShareChange[]
+}
+
+export interface PendingShareChange extends HoldingShareChange {
+  /** 已確認的事件，而且成交紀錄在變動之前就已登錄：股數必定還是舊的。之後才補登的可能已是新股數。 */
+  certain: boolean
+}
+
+/** 目前這筆持股的成交紀錄（中間曾全數賣出就重新起算）。 */
+function openHoldingTransactions(transactions: readonly PortfolioTransaction[], symbol: string): PortfolioTransaction[] {
+  let shares = 0
+  let current: PortfolioTransaction[] = []
+  const ordered = transactions.filter(item => item.symbol === symbol).sort((a, b) => a.date.localeCompare(b.date)
+    || (a.tradeTime ?? '').localeCompare(b.tradeTime ?? '')
+    || a.createdAt.localeCompare(b.createdAt))
+  for (const item of ordered) {
+    if (shares === 0) current = []
+    current.push(item)
+    shares += item.side === 'buy' ? item.shares : -item.shares
+  }
+  return shares > 0 ? current : []
+}
+
+export function holdingOpenedOn(transactions: readonly PortfolioTransaction[], symbol: string): string | null {
+  return openHoldingTransactions(transactions, symbol)[0]?.date ?? null
+}
+
+/** 買進之後才發生、帳本還沒反映的股數變動；帳本只記成交，不會自己換算。 */
+export function pendingShareChanges(
+  transactions: readonly PortfolioTransaction[], symbol: string, changes: readonly HoldingShareChange[],
+): PendingShareChange[] {
+  const held = openHoldingTransactions(transactions, symbol)
+  return changes.filter(change => change.symbol === symbol && held.some(item => item.date < change.date))
+    .map(change => ({
+      ...change,
+      certain: change.verified && held.some(item => item.date < change.date && item.createdAt.slice(0, 10) < change.date),
+    }))
+}
+
+export function shareChangeNote(name: string, change: PendingShareChange, heldShares: number): string {
+  if (!change.verified) return `${name} ${change.date} 有一筆股數變動，官方資料尚未確認，請核對股數與均價。`
+  if (change.kind === 'bonus') {
+    const bonus = change.bonus_ratio == null ? 0 : Math.floor(heldShares * change.bonus_ratio)
+    return `${name} ${change.date} 配股${bonus > 0 ? `約 ${bonus.toLocaleString()} 股` : ''}，成交紀錄未包含，實際市值會較高。`
+  }
+  const label = change.event_type === 'capital_reduction' ? '減資' : '分割或面額變更'
+  return change.certain
+    ? `${name} ${change.date} ${label}後，成交紀錄仍是舊股數，市值與損益暫不顯示。請重新匯入券商庫存，或改記換算後的股數與均價（成交日期填 ${change.date} 或之後）。`
+    : `${name} ${change.date} 曾${label}，請確認登錄的股數與均價已是換算後的數字。`
+}
+
+/** 股數變動檢查沒有涵蓋到的部分；完整涵蓋到今天時為 null。 */
+export function shareChangeCoverageNote(changes: HoldingShareChanges | undefined, failed: boolean, today: string): string | null {
+  if (failed || changes?.status === 'unavailable') return '目前無法確認持有期間是否有分割、減資或配股。'
+  if (!changes?.as_of) return null
+  if (changes.status === 'partial') return `分割、減資與配股只檢查了 ${changes.covered_from} 至 ${changes.as_of}，更早的變動請自行核對。`
+  return changes.as_of < today ? `分割、減資與配股已檢查至 ${changes.as_of}。` : null
+}
+
 function validIsoDate(value: string): boolean {
   const parts = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value)
   if (!parts) return false
