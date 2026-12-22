@@ -293,3 +293,28 @@ def test_analytics_api_combines_duplicate_symbols_and_rejects_invalid_shares(tmp
     assert allocation["concentration"]["top3_weight"] == 1
     for shares in (0, -1, "Infinity", "NaN"):
         assert client.post("/analytics", json={"holdings": [{"symbol": "2330.TWSE", "shares": shares}]}).status_code == 422
+
+
+def test_share_changes_reports_only_events_that_restate_or_add_shares(monkeypatch):
+    from app.api.taiwan import get_taiwan_portfolio_share_changes
+    from app.taiwan import corporate_actions
+
+    def event(symbol, day, event_type, *, free=None):
+        return SimpleNamespace(symbol=symbol, effective_date=day, event_type=event_type, factor=0.25,
+                               free_share_ratio=free)
+
+    events = (event("0050.TWSE", date(2025, 6, 18), "par_change"),
+              event("0050.TWSE", date(2025, 7, 21), "cash_dividend"),
+              event("2330.TWSE", date(2025, 8, 1), "stock_dividend", free=0.05),
+              event("2317.TWSE", date(2025, 8, 1), "capital_reduction"))
+    store = _Actions((date(2015, 1, 5), date(2026, 8, 4), events))
+    monkeypatch.setattr(corporate_actions, "CorporateActionStore", lambda: store)
+
+    result = get_taiwan_portfolio_share_changes("0050.TWSE,2330.TWSE", date(2025, 5, 2))
+    assert [(item["symbol"], item["kind"], item["bonus_ratio"]) for item in result["events"]] == [
+        ("0050.TWSE", "restated", None), ("2330.TWSE", "bonus", 0.05)]
+    # A trade on the resume date is already in the new share count.
+    assert get_taiwan_portfolio_share_changes("0050.TWSE", date(2025, 6, 18))["events"] == []
+
+    store.coverage = None
+    assert get_taiwan_portfolio_share_changes("0050.TWSE", date(2025, 5, 2))["status"] == "unavailable"

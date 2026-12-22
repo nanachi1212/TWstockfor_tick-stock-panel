@@ -3324,6 +3324,10 @@ export const api = {
       quiet: true,
     }),
 
+  taiwanPortfolioShareChanges: (symbols: string[], since: string) =>
+    request<{ status: 'verified' | 'unavailable'; as_of: string | null; events: import('./portfolio').HoldingShareChange[] }>(
+      `/api/taiwan/portfolio/share-changes?symbols=${encodeURIComponent(symbols.join(','))}&since=${since}`, { quiet: true }),
+
   taiwanPortfolioAnalytics: (holdings: { symbol: string; shares: number }[]) =>
     request<TaiwanPortfolioAnalytics>('/api/taiwan/portfolio/analytics', {
       method: 'POST',

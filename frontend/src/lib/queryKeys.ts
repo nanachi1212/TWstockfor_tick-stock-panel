@@ -55,6 +55,7 @@ export const QK = {
   taiwanRules:          ['taiwan-rules'] as const,
   taiwanQuotes:         (symbols: string) => ['taiwan-quotes', symbols] as const,
   portfolioQuotes:      (symbols: string) => ['portfolio-quotes', symbols] as const,
+  portfolioShareChanges: (symbols: string, since: string) => ['portfolio-share-changes', symbols, since] as const,
   portfolioAnalytics:   (holdings: string) => ['portfolio-analytics', holdings] as const,
   taiwanSearch:         (q: string) => ['taiwan-search', q] as const,
   taiwanStockDetail:    (symbol: string, days?: number) => ['taiwan-stock-detail', symbol, days ?? 120] as const,
