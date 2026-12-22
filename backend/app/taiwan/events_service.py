@@ -915,7 +915,7 @@ class TaiwanEventService:
                 "events": [ev.model_dump() for ev in result],
             }
             tmp = cache_file.with_suffix(".tmp")
-            tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+            tmp.write_text(json.dumps(payload, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
             tmp.replace(cache_file)
         except Exception as e:
             logger.warning("Failed to save events cache to disk: %s", e)
