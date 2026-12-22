@@ -78,6 +78,16 @@ def test_rsi_has_exactly_one_definition() -> None:
     assert panel["rsi_14"].to_list()[-1] == pytest.approx(direct)
 
 
+def test_rsi_counts_the_move_across_a_session_without_a_trade() -> None:
+    history = _history(60).sort("date").with_row_index("_i")
+    sparse = history.with_columns(
+        pl.when(pl.col("_i") % 3 != 1).then(pl.col("close")).alias("close"))
+    traded = sparse.filter(pl.col("close").is_not_null())
+    values = [frame.with_columns(wilder_rsi_expr().alias("rsi")).filter(
+        pl.col("close").is_not_null())["rsi"].to_list() for frame in (sparse, traded)]
+    assert values[0] == pytest.approx(values[1])
+
+
 def test_price_col_is_explicit_and_semantics_are_recorded() -> None:
     history = _history(60).with_columns(
         (pl.col("close") * 0.9).alias("adj_close")

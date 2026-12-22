@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
@@ -61,6 +62,11 @@ def test_daily_data_reads_an_ex_dividend_gap_as_no_pullback(monkeypatch, covered
         return
     assert as_of == "2026-07-31"
     assert {round(row["close"], 6) for row in rows} == {95.0}
+    assert {row["volume"] for row in rows} == {1000.0}
+    # The same gap from a stock dividend also changes what one share is.
+    event = replace(event, event_type="stock_dividend", free_share_ratio=1 / 0.95 - 1)
+    rows, _ = buy_point_service.daily_data("2330.TWSE")
+    assert [row["volume"] for row in rows] == [None] * 30 + [1000.0]
 
 
 def test_catalog_has_ten_presets():
