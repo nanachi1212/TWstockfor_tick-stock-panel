@@ -47,20 +47,20 @@ export function ScreenerMarketIntelPanel() {
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
         {/* Advance / Decline / Flat (Taiwan colors: Up=Red, Down=Green) */}
         <div className="bg-zinc-950/70 border border-zinc-800/80 rounded-lg p-2.5 flex flex-col justify-between">
-          <span className="text-zinc-400 text-xs">全市場漲跌家數</span>
+          <span className="text-zinc-400 text-xs">股票漲跌家數</span>
           <div className="flex items-center gap-2 mt-1 font-mono font-medium">
             <span className="text-bull flex items-center gap-0.5">
-              <TrendingUp className="w-3 h-3" /> {intelData.market_totals.advance_count}
+              <TrendingUp className="w-3 h-3" /> {intelData.by_instrument.stock.advance_count}
             </span>
             <span className="text-zinc-600">/</span>
             <span className="text-bear flex items-center gap-0.5">
-              <TrendingDown className="w-3 h-3" /> {intelData.market_totals.decline_count}
+              <TrendingDown className="w-3 h-3" /> {intelData.by_instrument.stock.decline_count}
             </span>
             <span className="text-zinc-600">/</span>
-            <span className="text-zinc-400">{intelData.market_totals.flat_count}</span>
+            <span className="text-zinc-400">{intelData.by_instrument.stock.flat_count}</span>
           </div>
-          <span className="text-xs text-zinc-500 mt-1">上漲 / 下跌 / 平盤</span>
-          <span className="text-xs text-zinc-500 mt-1">{marketDirectionCoverage(intelData.market_totals)}</span>
+          <span className="text-xs text-zinc-500 mt-1">上漲 / 下跌 / 平盤（不含 ETF）</span>
+          <span className="text-xs text-zinc-500 mt-1">{marketDirectionCoverage(intelData.by_instrument.stock)}</span>
         </div>
 
         {/* Limit Up / Limit Down */}

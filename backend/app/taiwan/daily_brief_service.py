@@ -238,9 +238,9 @@ class TaiwanDailyBriefService:
                 if taiex_obj and taiex_obj.change_pct is not None
                 else None
             ),
-            advance_count=market_snap.market_totals.advance_count,
-            decline_count=market_snap.market_totals.decline_count,
-            flat_count=market_snap.market_totals.flat_count,
+            advance_count=market_snap.by_instrument.stock.advance_count,
+            decline_count=market_snap.by_instrument.stock.decline_count,
+            flat_count=market_snap.by_instrument.stock.flat_count,
             upper_limit_count=market_snap.market_totals.upper_limit_count,
             lower_limit_count=market_snap.market_totals.lower_limit_count,
             total_turnover=market_snap.market_totals.turnover,

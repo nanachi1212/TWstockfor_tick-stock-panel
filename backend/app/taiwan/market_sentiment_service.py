@@ -349,7 +349,7 @@ class TaiwanMarketSentimentService:
             )
 
         # ── Indicator A2: Market Breadth (Advances vs Declines) ──
-        breadth = intel.market_totals
+        breadth = intel.by_instrument.stock
         adv = breadth.advance_count
         dec = breadth.decline_count
         total_active = adv + dec
@@ -357,10 +357,10 @@ class TaiwanMarketSentimentService:
             ratio = adv / max(dec, 1)
             if ratio >= 1.25:
                 ev_dir = "bullish"
-                desc = f"全市場上漲家數 ({adv}) 明顯大於下跌家數 ({dec})，漲跌比 {ratio:.2f}，市場廣度偏強"
+                desc = f"股票上漲家數 ({adv}) 明顯大於下跌家數 ({dec})，漲跌比 {ratio:.2f}，市場廣度偏強"
             elif ratio <= 0.8:
                 ev_dir = "bearish"
-                desc = f"全市場下跌家數 ({dec}) 明顯大於上漲家數 ({adv})，跌家占優，市場廣度偏弱"
+                desc = f"股票下跌家數 ({dec}) 明顯大於上漲家數 ({adv})，跌家占優，市場廣度偏弱"
             else:
                 ev_dir = "neutral"
                 desc = f"上漲家數 ({adv}) 與下跌家數 ({dec}) 接近，多空僵持"

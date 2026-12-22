@@ -593,7 +593,7 @@ describe('Results table density (Phase 8C-C)', () => {
 // 時間推算)，不是本地實際持有資料的日期。當該日尚無完整市場資料時，下方統計
 // 全部是 0 —— 若沒有明確標示，容易被誤讀為「今日零成交」而非「無資料」。
 function buildMarketIntelligence(overrides: Partial<Record<string, any>> = {}) {
-  return {
+  const data = {
     trade_date: '2026-09-08',
     generated_at: '2026-09-08T16:00:00+08:00',
     market_totals: {
@@ -609,6 +609,7 @@ function buildMarketIntelligence(overrides: Partial<Record<string, any>> = {}) {
     data_quality: { target_trade_date: '2026-09-08', previous_trade_date: '2026-09-03', overall_status: 'unavailable', universe_supported_symbols: 2375, daily_snapshot_symbols: 0, missing_symbols_count: 2375 },
     ...overrides,
   }
+  return { ...data, by_instrument: { ...data.by_instrument, stock: { ...data.market_totals, ...data.by_instrument.stock } } }
 }
 
 describe('Market Intelligence date honesty (Data Freshness & Source Labels batch)', () => {

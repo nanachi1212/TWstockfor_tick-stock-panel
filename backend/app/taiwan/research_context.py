@@ -685,9 +685,9 @@ class TaiwanStockResearchContextService:
         market_evidence = MarketContextEvidence(
             trade_date=market_snap.trade_date,
             market_turnover=market_snap.market_totals.turnover,
-            advance_count=market_snap.market_totals.advance_count,
-            decline_count=market_snap.market_totals.decline_count,
-            flat_count=market_snap.market_totals.flat_count,
+            advance_count=market_snap.by_instrument.stock.advance_count,
+            decline_count=market_snap.by_instrument.stock.decline_count,
+            flat_count=market_snap.by_instrument.stock.flat_count,
             upper_limit_count=market_snap.market_totals.upper_limit_count,
             lower_limit_count=market_snap.market_totals.lower_limit_count,
             exchange_turnover=market_snap.by_exchange.twse.turnover if inst.exchange == "TWSE" else market_snap.by_exchange.tpex.turnover,
