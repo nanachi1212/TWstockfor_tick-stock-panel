@@ -384,6 +384,23 @@ def test_quant_metadata_comes_from_the_frozen_run(mock_daily_brief_service: Taiw
         "6213.TWSE", "tw-eod-momentum v0", 1234, "2026-08-03")
 
 
+def test_new_quant_picks_are_listed_in_rank_order(mock_daily_brief_service):
+    snapshot = {"model": {"model_id": "m", "version": "v1"}, "ranking_universe": [],
+                "signals": [{"symbol": f"{code}.TWSE", "score": 0.9, "rank": rank}
+                            for code, rank in (("1101", 3), ("2317", 1), ("2330", 2))]}
+
+    class Ledger:
+        def list_runs(self, limit=30, *, on_or_before=None):
+            return [{"model_key": "m", "session": "2026-08-03"}]
+
+        def read_run(self, key, session, **kwargs):
+            return {"snapshot": snapshot}
+
+    with patch("app.taiwan.daily_brief_service.LiveLedger", Ledger):
+        brief = mock_daily_brief_service.build_deterministic_brief(target_date=date(2026, 8, 3))
+    assert [item.symbol for item in brief.candidates.new_top10] == ["2317.TWSE", "2330.TWSE", "1101.TWSE"]
+
+
 def test_dropped_quant_score_keeps_its_original_snapshot_metadata(mock_daily_brief_service):
     snapshots = {
         "2026-08-03": {"model": {"model_id": "m", "version": "v1"},

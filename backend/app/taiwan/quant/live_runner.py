@@ -3,30 +3,47 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 from typing import Any
 
 import polars as pl
 
-from app.taiwan.corporate_actions import CorporateActionEvent
+from app.taiwan.corporate_actions import CorporateActionEvent, CorporateActionStore
 from app.taiwan.daily_store import TaiwanDailyStore
+from app.taiwan.monthly_revenue_evidence import (
+    MonthlyRevenueEvidenceStore,
+    RevenueHistory,
+    refresh_monthly_revenue_evidence,
+)
 from app.taiwan.observed_universe import ObservedUniverseCensus, ObservedUniverseStore
 from app.taiwan.providers.corporate_actions import SOURCE_URLS, CorporateActionProvider
-from app.taiwan.quant.baseline import rank_equal_weight_features
+from app.taiwan.quant import revenue_momentum
+from app.taiwan.quant.baseline import (
+    deterministic_percentiles,
+    rank_equal_weight_features,
+    shared_percentiles,
+)
 from app.taiwan.quant.data_health import current_live_readiness
 from app.taiwan.quant.live_contract import (
-    FEATURES,
+    HORIZONS,
     LIVE_CONTRACT,
     LIVE_TIER,
+    PRIMARY_LIVE_MODEL,
+    SHADOW_LIVE_MODELS,
     LiveModel,
     LiveSignalBatch,
+    TrendQualityModel,
+    TrendRevenueModel,
     canonical_hash,
+    signal_reason_metadata,
 )
 from app.taiwan.quant.live_store import LiveConflictError, LiveLedger, LiveRunBusyError
 from app.taiwan.quant.live_universe import current_verified_universe
 from app.taiwan.quant.panel import build_factor_panel
 from app.taiwan.quant.regime import classify_market_regime, market_breadth_above_ma
+from app.taiwan.quant.revenue_momentum import build_revenue_factors
+from app.taiwan.quant.trend_quality import build_trend_quality_panel
 from app.taiwan.quant_eligibility import apply_policy_filters
 from app.taiwan.realtime.calendar import (
     TaiwanTradingCalendar,
@@ -49,9 +66,10 @@ class LiveInputs:
     events: tuple[CorporateActionEvent, ...]
     action_coverage: dict[str, Any]
     session_evidence: tuple[TradingDayEvidence, ...]
+    revenue: RevenueHistory | None = None
 
 
-def _official_calendar(today: date) -> TaiwanTradingCalendar:
+def _official_calendar(today: date, days: int = PRIMARY_LIVE_MODEL.history_days) -> TaiwanTradingCalendar:
     """Seed closures from TWSE's official annual holiday schedule.
 
     Without it an official holiday on a weekday (e.g. 2026-10-09 National Day
@@ -61,12 +79,43 @@ def _official_calendar(today: date) -> TaiwanTradingCalendar:
     from app.taiwan.trading_day_evidence import fetch_twse_closures
 
     holidays: set[date] = set()
-    for year in sorted({today.year, (today - timedelta(days=200)).year}):
+    for year in range((today - timedelta(days=days)).year, today.year + 1):
         try:
             holidays |= fetch_twse_closures(year)
         except Exception as exc:
             logger.warning("TWSE holiday schedule %s unavailable: %s", year, type(exc).__name__)
     return TaiwanTradingCalendar(known_holidays=holidays)
+
+
+def _history_evidence(
+    history: pl.DataFrame, start: date, end: date, calendar: TaiwanTradingCalendar,
+) -> tuple[list[TradingDayEvidence], list[tuple[date, str]]]:
+    """Session facts for ``start``..``end``, plus the days whose sources contradict each other.
+
+    A stored nonempty raw market observation proves a session, but a missing weekday
+    never proves closure. Optional existing calendar evidence can fill a closure
+    without waiting for historical backfill.
+    """
+    evidence, conflicts = [], []
+    census_store = ObservedUniverseStore()
+    for exchange in ("TWSE", "TPEX"):
+        observed_days = set(history.filter(
+            pl.col("symbol").str.ends_with("." + exchange) & (pl.col("close") > 0)
+            & (pl.col("volume") > 0))["date"].to_list())
+        cursor = start
+        while cursor <= end:
+            fact = census_store.day_evidence(exchange, cursor, calendar=calendar)
+            if cursor in observed_days:
+                if fact.status == "non_trading":
+                    conflicts.append((cursor, exchange))
+                    fact = TradingDayEvidence(cursor, exchange, "unresolved", "taiwan_daily_store",
+                                              "conflicting_feature_session_evidence")
+                else:
+                    fact = TradingDayEvidence(cursor, exchange, "trading", "taiwan_daily_store",
+                                              "raw_market_observation")
+            evidence.append(fact)
+            cursor += timedelta(days=1)
+    return evidence, conflicts
 
 
 class StoredSessionEvidence:
@@ -105,6 +154,7 @@ class CurrentLiveSource:
         self.census = ObservedUniverseCensus()
         self.observations: dict[tuple[date, str], list[dict[str, Any]]] = {}
         self.action_cache: dict[tuple[date, date], tuple] = {}
+        self.inputs: LiveInputs | None = None
 
     def close(self) -> None:
         self.census.close()
@@ -123,6 +173,12 @@ class CurrentLiveSource:
                                   self.clock())
 
     def load(self, session: date) -> LiveInputs:
+        """Collect once per session; comparison models build on the same evidence."""
+        if self.inputs is None or self.inputs.session != session:
+            self.inputs = self._collect(session)
+        return self.inputs
+
+    def _collect(self, session: date) -> LiveInputs:
         # Do not call ensure_loaded(): a stale local cache is not current evidence.
         master = TaiwanSecurityMaster()
         master.load_from_adapters()
@@ -133,30 +189,14 @@ class CurrentLiveSource:
             records.extend({**r, "symbol": f'{r["raw_code"]}.{exchange}'}
                            for r in self.observations[(session, exchange)])
         observed = pl.DataFrame(records, infer_schema_length=None)
-        # The fixed v1 longest feature is 60 sessions; bound disk IO and computing.
-        start = session - timedelta(days=200)
+        # Only what the primary model is defined on; see ComparisonSource for longer windows.
+        start = session - timedelta(days=PRIMARY_LIVE_MODEL.history_days)
         history = self.daily.read_range(None, start, session - timedelta(days=1))
         current = observed.select(PRICE_COLUMNS)
         history = pl.concat([history.select(PRICE_COLUMNS), current], how="diagonal_relaxed")
-        # A stored nonempty raw market observation proves a session, but a
-        # missing weekday never proves closure. Optional existing calendar
-        # evidence can fill a closure without waiting for historical backfill.
-        evidence = []
-        census_store = ObservedUniverseStore()
-        for exchange in ("TWSE", "TPEX"):
-            observed_days = set(history.filter(
-                pl.col("symbol").str.ends_with("." + exchange) & (pl.col("close") > 0)
-                & (pl.col("volume") > 0))["date"].to_list())
-            cursor = start
-            while cursor <= session:
-                fact = census_store.day_evidence(exchange, cursor, calendar=self.calendar)
-                if cursor in observed_days:
-                    if fact.status == "non_trading":
-                        raise ValueError("conflicting_feature_session_evidence")
-                    fact = TradingDayEvidence(cursor, exchange, "trading", "taiwan_daily_store",
-                                              "raw_market_observation")
-                evidence.append(fact)
-                cursor += timedelta(days=1)
+        evidence, conflicts = _history_evidence(history, start, session, self.calendar)
+        if conflicts:
+            raise ValueError("conflicting_feature_session_evidence")
         events, coverage = self.actions(start, session)
         return LiveInputs(session, self.clock(), master.to_dataframe(), observed, history,
                           events, coverage, tuple(evidence))
@@ -190,6 +230,78 @@ class CurrentLiveSource:
         return pl.DataFrame(rows, schema={"symbol": pl.String, "date": pl.Date, "close": pl.Float64})
 
 
+class ComparisonSource:
+    """The primary model's evidence plus the older days and revenue one comparison model needs.
+
+    Everything here is read after the primary model is done, so a missing older day, a
+    slow page or a damaged local file can block only the comparison.
+    """
+    def __init__(self, base: CurrentLiveSource, days: int) -> None:
+        self.base = base
+        self.days = days
+        self.evidence = base.evidence
+
+    def load(self, session: date) -> LiveInputs:
+        inputs = self.base.load(session)
+        start = session - timedelta(days=self.days)
+        end = inputs.action_coverage["start"] - timedelta(days=1)
+        if start > end:
+            return replace(inputs, revenue=self.revenue_history(session), cutoff=self.base.clock())
+        history = self.base.daily.read_range(None, start, end).select(PRICE_COLUMNS)
+        # An older contradiction stays "unresolved": it blocks only a window that contains it.
+        evidence, _ = _history_evidence(history, start, end, _official_calendar(session, self.days))
+        # A year of exchange detail requests takes minutes; settled events come from the
+        # digest-checked official local snapshot, the recent ones were just re-read.
+        events = CorporateActionStore().read_verified_window(start, end)
+        if events is None:
+            events = self.base.actions(start, end)[0]
+        revenue = self.revenue_history(session)
+        return replace(
+            inputs, cutoff=self.base.clock(), revenue=revenue,
+            history=pl.concat([history, inputs.history], how="diagonal_relaxed"),
+            events=(*events, *inputs.events),
+            action_coverage={**inputs.action_coverage, "start": start},
+            session_evidence=(*evidence, *inputs.session_evidence))
+
+    def revenue_history(self, session: date) -> RevenueHistory | None:
+        """Stored official history; fetch the missing pages when it is not complete yet."""
+        try:
+            store = MonthlyRevenueEvidenceStore()
+            history = store.history_as_of(self.base.clock(), session=session)
+            if history.status != "available":
+                refresh_monthly_revenue_evidence(store)
+                history = store.history_as_of(self.base.clock(), session=session)
+            return history
+        except Exception:
+            logger.exception("Official revenue history could not be read")
+            return None
+
+
+def _factor_rows(
+    raw: pl.DataFrame, inputs: LiveInputs, model: LiveModel,
+) -> tuple[pl.DataFrame, list[dict[str, Any]]]:
+    """Current factor rows of the model, plus the reasons for missing ones."""
+    if isinstance(model, TrendQualityModel):
+        rows = build_trend_quality_panel(raw, events=inputs.events, as_of=inputs.session).with_columns(
+            pl.lit(model.policy_version).alias("policy_version"), pl.lit(LIVE_TIER).alias("universe_tier"))
+        if isinstance(model, TrendRevenueModel):
+            if inputs.revenue is None:
+                raise ValueError("revenue_history_unavailable")
+            if inputs.revenue.cutoff > inputs.cutoff:
+                raise ValueError("revenue_history_after_cutoff")
+            factors = build_revenue_factors(inputs.revenue, rows["symbol"].to_list())
+            no_revenue = pl.any_horizontal(pl.col(feature).is_null() for feature in revenue_momentum.FEATURES)
+            rows = rows.join(factors, on="symbol", how="left").with_columns(
+                pl.when((pl.col("factor_status") == "available") & no_revenue)
+                .then(pl.lit("revenue_history_incomplete")).otherwise(pl.col("factor_status")).alias("factor_status"))
+        missing = rows.filter(pl.col("factor_status") != "available")
+        return rows, missing.select("symbol", "date", pl.col("factor_status").alias("reason")).to_dicts()
+    panel = build_factor_panel(raw, events=inputs.events, policy_version=model.policy_version,
+                               factor_version=model.factor_version, universe_tier=LIVE_TIER,
+                               as_of=inputs.session)
+    return panel.values, panel.coverage.to_dicts()
+
+
 def build_live_batch(inputs: LiveInputs, model: LiveModel) -> LiveSignalBatch:
     if not isinstance(inputs, LiveInputs):
         raise TypeError("live runner requires current source evidence, not OOS predictions")
@@ -214,16 +326,15 @@ def build_live_batch(inputs: LiveInputs, model: LiveModel) -> LiveSignalBatch:
         raise ValueError("current prices differ from verified market evidence")
     if raw.select(pl.struct("symbol", "date").is_duplicated().any()).item():
         raise ValueError("duplicate feature history")
-    panel = build_factor_panel(raw, events=inputs.events, policy_version=model.policy_version,
-                               factor_version=model.factor_version, universe_tier=LIVE_TIER,
-                               as_of=session)
-    if panel.values.is_empty():
+    latest, factor_coverage = _factor_rows(raw, inputs, model)
+    if latest.is_empty():
         raise ValueError("current_factor_data_unavailable")
-    latest = panel.values
-    if latest.filter((pl.col("adjustment_status") == "verified") &
-                     pl.all_horizontal(pl.col(f).is_not_null() & pl.col(f).is_finite()
-                                       for f in FEATURES)).is_empty():
-        raise ValueError("ranking_features_data_insufficient:requires_61_verified_price_sessions")
+    rankable = (pl.col("adjustment_status") == "verified") & pl.all_horizontal(
+        pl.col(f).is_not_null() & pl.col(f).is_finite() for f in model.features)
+    warmup_sessions = model.min_warmup_sessions
+    if latest.filter(rankable).is_empty():
+        raise ValueError(
+            f"ranking_features_data_insufficient:requires_{warmup_sessions}_verified_price_sessions")
     warmup = dict(raw.group_by("symbol").len().select("symbol", "len").iter_rows())
     adv = {r["symbol"]: r["adv20_twd"] for r in latest.to_dicts() if r["adv20_twd"] is not None}
     eligible = apply_policy_filters(
@@ -231,38 +342,46 @@ def build_live_batch(inputs: LiveInputs, model: LiveModel) -> LiveSignalBatch:
         warmup_sessions=warmup, adv20_twd=adv)
     eligible_symbols = eligible["symbol"].to_list()
     features = latest.filter(pl.col("symbol").is_in(eligible_symbols))
-    usable = features.filter((pl.col("adjustment_status") == "verified") &
-                             pl.all_horizontal(pl.col(f).is_not_null() & pl.col(f).is_finite()
-                                               for f in FEATURES))
+    usable = features.filter(rankable)
     # Reject gapped symbol windows: suspensions/missing bars do not silently
     # change the session horizon. Compare with observed exchange-wide raw dates.
     complete = []
     exclusions = {}
-    for symbol in usable["symbol"].to_list():
-        exchange = symbol.split(".")[1]
+    windows: dict[str, list[date]] = {}
+    for exchange in sorted({symbol.split(".")[1] for symbol in usable["symbol"].to_list()}):
         facts = {e.date: e for e in inputs.session_evidence if e.exchange == exchange and e.date <= session}
-        expected = sorted(day for day, e in facts.items() if e.status == "trading")[-61:]
+        expected = sorted(day for day, e in facts.items() if e.status == "trading")[-warmup_sessions:]
         if expected:
             cursor = expected[0]
             while cursor <= session:
                 if cursor not in facts or facts[cursor].status == "unresolved":
                     raise ValueError(f"feature_session_evidence_unresolved:{exchange}:{cursor}")
                 cursor += timedelta(days=1)
-        actual = raw.filter(pl.col("symbol") == symbol)["date"].sort().tail(61).to_list()
-        if actual == expected and len(actual) == 61:
+        windows[exchange] = expected
+    actual_sessions = dict(raw.sort("symbol", "date").group_by("symbol").agg(
+        pl.col("date").tail(warmup_sessions)).iter_rows())
+    for symbol in usable["symbol"].to_list():
+        actual = actual_sessions[symbol]
+        if actual == windows[symbol.split(".")[1]] and len(actual) == warmup_sessions:
             complete.append(symbol)
         else:
             exclusions[symbol] = "incomplete_trading_session_window"
+    if isinstance(model, TrendQualityModel):
+        pinned = set(usable.filter(pl.col("volatility_60d") < model.min_volatility_60d)["symbol"].to_list())
+        exclusions.update(dict.fromkeys(sorted(pinned.intersection(complete)), "price_pinned"))
+        complete = [symbol for symbol in complete if symbol not in pinned]
     usable = usable.filter(pl.col("symbol").is_in(complete))
-    composite = rank_equal_weight_features(usable.sort("symbol").to_dicts(), FEATURES)
+    composite = rank_equal_weight_features(
+        usable.sort("symbol").to_dicts(), model.features,
+        shared_percentiles if model.share_tied_ranks else deterministic_percentiles)
     rows = []
     for row in usable.sort("symbol").to_dicts():
         ranked = composite[row["symbol"]]
         score = ranked["score"]
         rows.append({"symbol": row["symbol"], "score": score,
-                     "momentum_20d": row["momentum_20d"],
+                     "momentum_20d": row["momentum_20d"], model.trend_feature: row[model.trend_feature],
                      "feature_percentiles": ranked["feature_percentiles"],
-                     "selected": score >= model.min_rank and row["momentum_20d"] > 0})
+                     "selected": score >= model.min_rank and row[model.trend_feature] > 0})
     ordered = sorted(rows, key=lambda row: (-row["score"], row["symbol"]))
     for index, row in enumerate(ordered):
         row["rank"] = index + 1
@@ -279,8 +398,11 @@ def build_live_batch(inputs: LiveInputs, model: LiveModel) -> LiveSignalBatch:
                for row in ordered if row["selected"]][:model.top_n]
     if any(not signal.get("name") for signal in signals):
         raise ValueError("security_master_name_unavailable")
-    from app.taiwan.quant.live_contract import signal_reason_metadata
     signals = [{**signal, **signal_reason_metadata(signal, model)} for signal in signals]
+    # A year of events is most of a snapshot; ineligible symbols cannot move this ranking.
+    eligible_set = set(eligible_symbols)
+    events = [event for event in inputs.events
+              if not isinstance(model, TrendQualityModel) or event.symbol in eligible_set]
     # Existing regime computes breadth; absent index history remains explicitly
     # data_insufficient and contributes no fabricated price/turnover observations.
     breadth_rows = usable.join(raw.filter(pl.col("date") == session).select("symbol", "close"), on="symbol")
@@ -299,13 +421,13 @@ def build_live_batch(inputs: LiveInputs, model: LiveModel) -> LiveSignalBatch:
         "ranking_universe": sorted(complete),
         "ranking_exclusions": exclusions,
         "session_evidence": [e.describe() for e in inputs.session_evidence],
-        "features": features.to_dicts(), "factor_coverage": panel.coverage.to_dicts(),
+        "features": features.to_dicts(), "factor_coverage": factor_coverage,
         "feature_snapshot_hash": canonical_hash(features.to_dicts()),
         "ranking": ordered, "signals": signals, "regime": regime,
         "raw_history_hash": canonical_hash(raw.to_dicts()),
         "raw_history_source": "taiwan_daily_store_raw+official_current_snapshot",
         "corporate_action_coverage": coverage,
-        "corporate_actions": [event.to_dict() for event in inputs.events],
+        "corporate_actions": [event.to_dict() for event in events],
         "live_readiness": current_live_readiness(
             "verified",
             checks={
@@ -317,17 +439,20 @@ def build_live_batch(inputs: LiveInputs, model: LiveModel) -> LiveSignalBatch:
             },
         ),
         "usage_scope": "experimental_live", "validation_state": "unvalidated",
-        "horizons": [1, 5, 20],
+        "horizons": list(HORIZONS),
     }
+    if isinstance(model, TrendRevenueModel):
+        snapshot["revenue_history"] = {"due_period": inputs.revenue.due_period, "digest": inputs.revenue.digest,
+                                       "observed_before": inputs.revenue.cutoff}
     return LiveSignalBatch(model, session, snapshot)
 
 
 def run_current_live(*, source=None, ledger: LiveLedger | None = None,
-                     model: LiveModel | None = None) -> dict[str, Any]:
+                     model: LiveModel | None = None, record: bool = True) -> dict[str, Any]:
     own_source = source is None
     source = source or CurrentLiveSource()
     ledger = ledger or LiveLedger(evidence=source.evidence)
-    model = model or LiveModel()
+    model = model or PRIMARY_LIVE_MODEL
     try:
         with ledger.construction_lock(model):
             metadata = ledger.activate(model)
@@ -355,7 +480,8 @@ def run_current_live(*, source=None, ledger: LiveLedger | None = None,
     finally:
         if own_source:
             source.close()
-    ledger.record_operation(result)
+    if record:
+        ledger.record_operation(result)
     return result
 
 
@@ -376,8 +502,7 @@ def _evaluate_live_quant_alerts(freeze: dict[str, Any], ledger: LiveLedger, app_
     if not isinstance(session, str) or not session:
         return {"status": "unavailable", "reason": "live_session_missing", "appended": 0}
 
-    model = LiveModel()
-    run = ledger.read_run(model.key, session)
+    run = ledger.read_run(PRIMARY_LIVE_MODEL.key, session)
     if (run is None or run.get("audit_status") != "ok"
             or run.get("session") != session):
         return {"status": "unavailable", "reason": "live_snapshot_not_audited", "appended": 0}
@@ -437,7 +562,7 @@ def seed_quant_exit_rule_from_latest_snapshot(
         source = CurrentLiveSource()
         ledger = LiveLedger(evidence=source.evidence)
         session = ledger.current_session().isoformat()
-        run = ledger.read_run(LiveModel().key, session)
+        run = ledger.read_run(PRIMARY_LIVE_MODEL.key, session)
         operation = ledger.latest_operation()
     except Exception as exc:
         logger.warning("Quant exit reminder baseline lookup failed: %s", exc)
@@ -482,7 +607,13 @@ def run_live_cycle(*, app_state=None) -> dict[str, Any]:
             maturation = {"status": "blocked", "reason": f"maturation_error:{type(exc).__name__}"}
         combined = {"freeze": freeze, "quant_alerts": alerts, "maturation": maturation}
         ledger.record_operation(combined)
-        return combined
+        # Last on purpose: the primary list, alerts, outcomes and operation record are final here.
+        shadow = [run_current_live(source=ComparisonSource(source, model.history_days), ledger=ledger,
+                                   model=model, record=False) for model in SHADOW_LIVE_MODELS]
+        for model, result in zip(SHADOW_LIVE_MODELS, shadow, strict=True):
+            if result["status"] not in {"frozen", "noop"}:
+                logger.warning("Comparison model %s: %s %s", model.model_id, result["status"], result.get("reason"))
+        return {**combined, "shadow": shadow}
     finally:
         source.close()
 

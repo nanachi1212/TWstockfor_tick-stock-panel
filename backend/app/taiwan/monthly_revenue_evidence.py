@@ -446,8 +446,10 @@ class MonthlyRevenueEvidenceStore:
             page_count=len(chosen), stale_page_count=stale, digest=digest,
         )
 
-    def history_as_of(self, cutoff: datetime) -> RevenueHistory:
+    def history_as_of(self, cutoff: datetime, *, session: date | None = None) -> RevenueHistory:
         """Every issuer's latest 24 due months, as last observed before ``cutoff``.
+
+        ``session`` fixes which months are due when a session is processed later than its own day.
 
         A page counts only when it was read after its filing deadline: an earlier copy
         would show late filers as missing. One missing page makes the whole history
@@ -455,7 +457,7 @@ class MonthlyRevenueEvidenceStore:
         """
         if cutoff.tzinfo is None:
             raise ValueError("cutoff must be timezone-aware")
-        due = due_period(cutoff.astimezone(TAIPEI).date())
+        due = due_period(session or cutoff.astimezone(TAIPEI).date())
         periods = [shift_period(due, back) for back in range(HISTORY_MONTHS)]
         chosen: dict[tuple[str, str, str], dict[str, Any]] = {}
         for record in self.fetches():  # sorted by time, so the last match wins

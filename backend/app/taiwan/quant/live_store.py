@@ -27,6 +27,7 @@ from app.taiwan.quant.data_health import current_live_readiness
 from app.taiwan.quant.live_contract import (
     HORIZONS,
     LIVE_CONTRACT,
+    PRIMARY_LIVE_MODEL,
     EvidenceReader,
     LiveModel,
     LiveSignalBatch,
@@ -304,7 +305,13 @@ class LiveLedger:
                               (min(max(limit, 1), 1000),)).fetchall()
         return [self.read_run(row["model_key"], row["session"]) for row in rows]
 
-    def list_runs(self, limit: int = 30, *, on_or_before: str | None = None) -> list[dict[str, Any]]:
+    def list_runs(self, limit: int = 30, *, on_or_before: str | None = None,
+                  model_key: str | None = None) -> list[dict[str, Any]]:
+        """Newest first: the primary model's runs, preceded by whatever ran before it.
+
+        Comparison models share these sessions; without the filter they would mix
+        into the daily list. Pass ``model_key`` to read exactly one model.
+        """
         # Snapshots are ~20 MB each (features); extract only the fields the
         # projection needs instead of deserializing every snapshot in Python.
         # One json_extract call with both paths decodes each snapshot once.
@@ -314,9 +321,12 @@ class LiveLedger:
                     json_extract(unpack_snapshot(snapshot),'$.signals','$.live_readiness') AS extracted,
                     EXISTS(SELECT 1 FROM conflicts c WHERE c.model_key=runs.model_key
                            AND c.session=runs.session) AS has_conflict
-                   FROM runs WHERE (? IS NULL OR session <= ?)
-                   ORDER BY session DESC LIMIT ?""",
-                (on_or_before, on_or_before, min(max(limit, 1), 100)))]
+                   FROM runs WHERE (:until IS NULL OR session <= :until) AND (model_key = :key
+                       OR (:only = 0 AND session < COALESCE((SELECT first_live_session FROM models
+                           WHERE model_key = :key), '9999')))
+                   ORDER BY session DESC LIMIT :limit""",
+                {"until": on_or_before, "key": model_key or PRIMARY_LIVE_MODEL.key,
+                 "only": int(model_key is not None), "limit": min(max(limit, 1), 100)})]
         result = []
         for row in rows:
             signals, readiness = json.loads(row.pop("extracted"))

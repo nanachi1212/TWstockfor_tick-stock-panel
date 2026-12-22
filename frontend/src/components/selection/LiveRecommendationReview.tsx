@@ -7,6 +7,16 @@ import { QK } from '@/lib/queryKeys'
 
 const HORIZONS = ['1D', '5D', '20D'] as const
 
+const MODEL_NAMES: Record<string, string> = {
+  'tw-eod-momentum': '短線動能模型',
+  'tw-eod-trend-revenue': '趨勢加營收模型',
+}
+
+function quantModelName(model: { model_id?: string; version?: string } | null | undefined): string {
+  if (!model?.model_id) return '未命名模型'
+  return `${MODEL_NAMES[model.model_id] ?? model.model_id}${model.version ? ` ${model.version}` : ''}`
+}
+
 function pct(value: number | null | undefined) {
   return value == null ? '尚無樣本' : `${value >= 0 ? '+' : ''}${value.toFixed(2)}%`
 }
@@ -33,15 +43,26 @@ function HorizonCard({ label, summary }: { label: string; summary?: TaiwanLiveQu
 export function LiveRecommendationReview() {
   const [searchParams, setSearchParams] = useSearchParams()
   const modelsQuery = useQuery({ queryKey: QK.taiwanQuantLiveModels, queryFn: api.taiwanQuantLiveModels })
-  const runsQuery = useQuery({ queryKey: QK.taiwanQuantLiveRuns, queryFn: () => api.taiwanQuantLiveRuns(30) })
+  const primaryModel = modelsQuery.data?.configured_model
+  const comparisonModels = (modelsQuery.data?.activations ?? []).filter(model => model.model_key !== primaryModel?.model_key)
+  const requestedKey = searchParams.get('model_key')
+  // null = 正式模型（含它啟用前的歷史）；其他模型只供對照。由網址決定，重新整理或開連結時才會一致。
+  const comparedModel = comparisonModels.some(model => model.model_key === requestedKey) ? requestedKey : null
+  const runsQuery = useQuery({
+    queryKey: comparedModel ? [...QK.taiwanQuantLiveRuns, comparedModel] : QK.taiwanQuantLiveRuns,
+    queryFn: () => comparedModel ? api.taiwanQuantLiveRuns(30, comparedModel) : api.taiwanQuantLiveRuns(30),
+  })
   const runs = useMemo(() => runsQuery.data?.runs ?? [], [runsQuery.data?.runs])
   const [selected, setSelected] = useState<TaiwanLiveQuantRunSummary | null>(null)
-  const requestedKey = searchParams.get('model_key')
   const requestedSession = searchParams.get('session')
   const current = requestedKey && requestedSession ? { model_key: requestedKey, session: requestedSession } : selected
   useEffect(() => {
     if (!selected && runs.length) setSelected(runs[0])
   }, [runs, selected])
+  const switchModel = (modelKey: string | null) => {
+    setSelected(null)
+    setSearchParams(modelKey ? { tab: 'live', model_key: modelKey } : { tab: 'live' })
+  }
   const detailQuery = useQuery({
     queryKey: QK.taiwanQuantLiveRun(current?.model_key ?? '', current?.session ?? ''),
     queryFn: () => api.taiwanQuantLiveRun(current!.model_key, current!.session),
@@ -56,14 +77,16 @@ export function LiveRecommendationReview() {
   return <section aria-label="每日推薦與命中率" className="space-y-4">
     <div className="rounded-xl border border-primary/25 bg-card p-4">
       <div className="flex flex-wrap items-center gap-2"><ShieldCheck className="h-4 w-4 text-primary" /><h2 className="font-semibold">每日推薦與命中率</h2><span className="text-xs text-muted-foreground">實驗性初測，不構成投資建議</span></div>
+      {comparisonModels.length > 0 && <div role="group" aria-label="切換模型" className="mt-3 flex flex-wrap gap-2 text-xs">{[null, ...comparisonModels].map(model => <button key={model?.model_key ?? 'primary'} type="button" aria-pressed={comparedModel === (model?.model_key ?? null)} onClick={() => switchModel(model?.model_key ?? null)} className={`rounded border px-2 py-1 ${comparedModel === (model?.model_key ?? null) ? 'border-primary bg-primary/5' : 'border-border/60 text-muted-foreground'}`}>{model ? `對照：${quantModelName(model)}` : `正式：${quantModelName(primaryModel)}`}</button>)}</div>}
+      {comparedModel && <p className="mt-2 text-xs text-muted-foreground">對照模型每天與正式模型同步凍結名單，只用來累積前瞻成績；它未達到事先訂下的切換條件，不影響每日推薦與提醒。</p>}
       {currentStatus && currentStatus !== 'formal_available' && currentStatus !== 'tracking' ? <p className="mt-3 text-sm text-muted-foreground">目前狀態：{statusLabel(currentStatus)}{currentReason ? `（${currentReason}）` : ''}</p> : null}
       {!runs.length ? <p className="mt-4 text-sm text-muted-foreground">尚無正式推薦快照；資料不足時不以歷史結果代替。</p> : <div className="mt-4 grid gap-2 md:grid-cols-3 lg:grid-cols-5">{runs.map(run => <button key={`${run.model_key}:${run.session}`} type="button" onClick={() => { setSelected(run); setSearchParams({ tab: 'live', model_key: run.model_key, session: run.session }) }} className={`rounded-lg border p-3 text-left text-xs ${current?.session === run.session && current?.model_key === run.model_key ? 'border-primary bg-primary/5' : 'border-border/60'}`}><span className="font-semibold">{run.session}</span><span className="mt-1 block text-muted-foreground">{statusLabel(run.recommendation_status)}，{run.signal_count} 檔</span></button>)}</div>}
     </div>
     {current && detailQuery.isLoading ? <p className="py-8 text-center text-sm text-muted-foreground">載入快照詳情…</p> : null}
     {current && detailQuery.isError ? <div role="alert" className="rounded-lg border border-destructive/30 p-4 text-sm">每日推薦快照詳情目前無法讀取。</div> : null}
     {current && detailQuery.data ? <>
-      <div className="rounded-xl border border-border/60 bg-card p-4"><div className="flex flex-wrap items-center gap-2"><h2 className="font-semibold">{current.session}，{statusLabel(detailQuery.data.recommendation_status)}</h2><span className="text-xs text-muted-foreground">資料截止 {detailQuery.data.snapshot.data_cutoff ?? '未儲存'}</span></div><p className="mt-1 text-xs text-muted-foreground">快照版本 {detailQuery.data.snapshot.model?.version ?? '既有快照未儲存'}，{detailQuery.data.recommendation_reason ?? 'current'}</p><div className="mt-3 grid gap-3 md:grid-cols-3">{HORIZONS.map(horizon => <HorizonCard key={horizon} label={horizon} summary={detailQuery.data.outcome_summary?.[horizon]} />)}</div></div>
-      <div className="overflow-x-auto rounded-xl border border-border/60 bg-card"><table className="w-full min-w-[760px] text-left text-xs"><thead className="text-muted-foreground"><tr><th className="px-3 py-2">排名／標的</th><th className="px-3 py-2">快照基準價</th><th className="px-3 py-2">分數</th><th className="px-3 py-2">入選原因</th>{HORIZONS.map(h => <th key={h} className="px-3 py-2">{h}</th>)}</tr></thead><tbody>{detailQuery.data.snapshot.signals.slice(0, 10).map(signal => <tr key={signal.symbol} className="border-t border-border/60"><td className="px-3 py-2"><Link className="text-primary hover:underline" to={`/stocks/${encodeURIComponent(signal.symbol)}`}>#{signal.rank} {signal.name || signal.symbol}</Link><span className="ml-1 text-muted-foreground">{signal.symbol}</span></td><td className="px-3 py-2 font-mono">{signal.reference_close.toFixed(2)}</td><td className="px-3 py-2 font-mono">{(signal.score * 100).toFixed(2)}%</td><td className="px-3 py-2 text-muted-foreground">{signal.reason_summary || '既有動能選取條件'}</td>{HORIZONS.map(h => { const outcome = outcomes.get(`${signal.symbol}:${Number.parseInt(h, 10)}`); return <td key={h} className="px-3 py-2">{outcome?.status === 'verified' ? pct((outcome.value ?? 0) * 100) : outcome?.status === 'data_insufficient' || outcome?.status === 'conflict' ? `不可評估（${outcome.reason || '資料不足'}）` : <span className="inline-flex items-center gap-1 text-muted-foreground"><Clock className="h-3 w-3" />追蹤中</span>}</td> })}</tr>)}</tbody></table></div>
+      <div className="rounded-xl border border-border/60 bg-card p-4"><div className="flex flex-wrap items-center gap-2"><h2 className="font-semibold">{current.session}，{statusLabel(detailQuery.data.recommendation_status)}</h2><span className="text-xs text-muted-foreground">資料截止 {detailQuery.data.snapshot.data_cutoff ?? '未儲存'}</span></div><p className="mt-1 text-xs text-muted-foreground">模型 {quantModelName(detailQuery.data.snapshot.model)}，{detailQuery.data.recommendation_reason ?? 'current'}</p><div className="mt-3 grid gap-3 md:grid-cols-3">{HORIZONS.map(horizon => <HorizonCard key={horizon} label={horizon} summary={detailQuery.data.outcome_summary?.[horizon]} />)}</div></div>
+      <div className="overflow-x-auto rounded-xl border border-border/60 bg-card"><table className="w-full min-w-[760px] text-left text-xs"><thead className="text-muted-foreground"><tr><th className="px-3 py-2">排名／標的</th><th className="px-3 py-2">快照基準價</th><th className="px-3 py-2">分數</th><th className="px-3 py-2">入選原因</th>{HORIZONS.map(h => <th key={h} className="px-3 py-2">{h}</th>)}</tr></thead><tbody>{[...detailQuery.data.snapshot.signals].sort((a, b) => a.rank - b.rank).slice(0, 10).map(signal => <tr key={signal.symbol} className="border-t border-border/60"><td className="px-3 py-2"><Link className="text-primary hover:underline" to={`/stocks/${encodeURIComponent(signal.symbol)}`}>#{signal.rank} {signal.name || signal.symbol}</Link><span className="ml-1 text-muted-foreground">{signal.symbol}</span></td><td className="px-3 py-2 font-mono">{signal.reference_close.toFixed(2)}</td><td className="px-3 py-2 font-mono">{(signal.score * 100).toFixed(2)}%</td><td className="px-3 py-2 text-muted-foreground">{signal.reason_summary || '符合模型入選條件'}</td>{HORIZONS.map(h => { const outcome = outcomes.get(`${signal.symbol}:${Number.parseInt(h, 10)}`); return <td key={h} className="px-3 py-2">{outcome?.status === 'verified' ? pct((outcome.value ?? 0) * 100) : outcome?.status === 'data_insufficient' || outcome?.status === 'conflict' ? `不可評估（${outcome.reason || '資料不足'}）` : <span className="inline-flex items-center gap-1 text-muted-foreground"><Clock className="h-3 w-3" />追蹤中</span>}</td> })}</tr>)}</tbody></table></div>
     </> : null}
   </section>
 }

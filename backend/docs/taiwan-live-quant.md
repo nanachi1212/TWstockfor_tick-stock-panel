@@ -1,6 +1,13 @@
 # Live Prediction Ledger
 
 此流程記錄當時實際執行的 EOD 訊號，所有模型均為 **experimental live / unvalidated**。
+
+每日名單、分數、提醒與簡報使用 `PRIMARY_LIVE_MODEL`（`tw-eod-momentum` v1）。
+`SHADOW_LIVE_MODELS`（`tw-eod-trend-revenue` v1，三個價格趨勢因子加兩個月營收因子）
+在正式模型的凍結、成績、提醒與執行紀錄都存檔之後才執行，只供比較，失敗時不影響正式結果。
+它沿用正式模型的當日證據，另外補上更早的行情、公司行動與月營收。
+因子定義、開發期證據、評估結果與下一次判定條件見
+`docs/archive/live-trend-quality-preregistration.md`。更換正式模型必須依該文件的條件。
 Historical Primary OOS 仍因普通股 subtype 缺少 authoritative as-of 證據而 blocked；
 本流程不解除該限制，也不宣稱已驗證績效。
 
@@ -22,10 +29,10 @@ uv run python -m app.taiwan.quant.live_runner
 唯讀 API：
 
 - `GET /api/taiwan/quant/live/models`：已配置模型、首次啟用 session、驗證狀態、最近執行結果。
-- `GET /api/taiwan/quant/live/runs?limit=30`：批次摘要（最多 100）。
+- `GET /api/taiwan/quant/live/runs?limit=30`：正式模型的批次摘要（最多 100）；加上 `model_key` 可查單一對照模型。
 - `GET /api/taiwan/quant/live/runs/{model_key}/{session}`：完整 frozen snapshot、conflict audit、獨立 outcomes。
 
-無前端變更；不提供績效頁、交易建議 UI 或寫入 API。
+選股回顧頁可切換查看對照模型的名單與成績；不提供交易建議 UI 或寫入 API。
 
 ## 正確性契約
 
@@ -55,11 +62,12 @@ deterministic percentile 函式。v1 是預先固定的 5/20/60-session momentum
 均須可用。rank score 至少 0.7 且 20-session momentum > 0，最多 10 檔，允許 0 檔。
 缺值不參與排名，不製造 confidence、probability、industry 或 risk assessment。
 
-讀取最近 200 個自然日作為有界 raw history；feature horizon 本身仍按已確認交易 session，
-不是自然日。無法證明窗口完整時 blocked 或排除該標的。歷史 worker 不是執行先決條件；
+正式模型讀取最近 200 個自然日作為有界 raw history，對照模型再往前補到 400 個自然日；
+feature horizon 本身仍按已確認交易 session，不是自然日。無法證明窗口完整時 blocked 或排除該標的。歷史 worker 不是執行先決條件；
 既有當期 raw observations 與可選的已確認 calendar evidence 可直接使用。
 
-公司行動五個既有官方來源必須完成所需期間的查詢；空 events store 不算 completeness。
+所有既有官方公司行動來源必須完成所需期間的查詢；空 events store 不算 completeness。
+正式模型的 200 日期間每次重新查詢；對照模型較早的期間讀取本機已驗證的官方快照，沒有可用快照時才查詢官方來源。
 不支援或不完整事件仍由既有復權契約判定 data_insufficient。
 缺少 index history 時 regime 只報有證據的 breadth，標記 partial；
 全部缺少時 regime 為 null/data_insufficient，不能把預設 neutral 誤報成有效風險判斷。

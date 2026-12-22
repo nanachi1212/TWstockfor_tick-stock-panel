@@ -7,8 +7,9 @@ import math
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from datetime import UTC, date, datetime, timedelta
-from typing import Any
+from typing import Any, ClassVar
 
+from app.taiwan.quant import revenue_momentum, trend_quality
 from app.taiwan.quant.panel import FACTOR_VERSION
 from app.taiwan.realtime.calendar import TAIPEI_TZ, TradingDayEvidence
 
@@ -59,19 +60,15 @@ def signal_reason_metadata(signal: dict[str, Any], model: LiveModel) -> dict[str
     percentiles = signal.get("feature_percentiles") or {}
     codes: list[str] = []
     labels: list[str] = []
-    label_by_feature = {
-        "momentum_5d": "5D 動能排名前段",
-        "momentum_20d": "20D 動能排名前段",
-        "momentum_60d": "60D 動能排名前段",
-    }
-    for feature in FEATURES:
+    for feature in model.features:
         value = percentiles.get(feature)
         if (isinstance(value, (int, float)) and not isinstance(value, bool)
                 and math.isfinite(value) and value >= model.min_rank):
             codes.append(f"{feature}_percentile_ge_{model.min_rank:g}")
-            labels.append(label_by_feature[feature])
-    if signal.get("momentum_20d") is not None and signal["momentum_20d"] > 0:
-        codes.append("momentum_20d_positive")
+            labels.append(model.feature_labels[feature])
+    trend = signal.get(model.trend_feature)
+    if trend is not None and trend > 0:
+        codes.append(f"{model.trend_feature}_positive")
     rank = signal.get("rank")
     if isinstance(rank, int) and rank <= model.top_n:
         codes.append("ranked_top_10")
@@ -105,6 +102,21 @@ def latest_completed_session(now: datetime, evidence: EvidenceReader) -> date:
 
 @dataclass(frozen=True)
 class LiveModel:
+    """Momentum v1. Its stored definition is frozen: never add a dataclass field here."""
+
+    features: ClassVar[tuple[str, ...]] = FEATURES
+    feature_labels: ClassVar[dict[str, str]] = {
+        "momentum_5d": "5D 動能排名前段",
+        "momentum_20d": "20D 動能排名前段",
+        "momentum_60d": "60D 動能排名前段",
+    }
+    #: A selected symbol must have a positive value here, whatever its rank.
+    trend_feature: ClassVar[str] = "momentum_20d"
+    #: Calendar days of raw history that cover ``min_warmup_sessions``.
+    history_days: ClassVar[int] = 200
+    #: False breaks equal factor values by symbol, as v1 always did; True shares their rank.
+    share_tied_ranks: ClassVar[bool] = False
+
     model_id: str = "tw-eod-momentum"
     version: str = "v1"
     factor_version: str = FACTOR_VERSION
@@ -131,9 +143,70 @@ class LiveModel:
 
     def describe(self) -> dict[str, Any]:
         return {**asdict(self), "model_key": self.key, "universe_contract": LIVE_CONTRACT,
-                "features": list(FEATURES), "weight_policy": "equal_weight_fixed_not_fitted",
+                "features": list(self.features), "weight_policy": "equal_weight_fixed_not_fitted",
                 "usage_scope": "experimental_live", "validation_state": "unvalidated",
                 "historical_primary_oos": {"status": "blocked", "reason": HISTORICAL_BLOCKER}}
+
+
+@dataclass(frozen=True)
+class TrendQualityModel(LiveModel):
+    """Near a one-year high, rising steadily, with small daily swings; equal weights.
+
+    Definition and evidence: docs/archive/live-trend-quality-preregistration.md.
+    """
+
+    features: ClassVar[tuple[str, ...]] = trend_quality.FEATURES
+    feature_labels: ClassVar[dict[str, str]] = {
+        "high_proximity_240d": "股價接近一年高點",
+        "risk_adjusted_momentum_120d": "半年漲勢穩定",
+        "low_volatility_60d": "近 60 日波動小",
+    }
+    trend_feature: ClassVar[str] = "risk_adjusted_momentum_120d"
+    history_days: ClassVar[int] = 400
+    #: Part of the recorded definition: a held symbol leaves only below this rank share.
+    hold_top_share: ClassVar[float] = 0.1
+    share_tied_ranks: ClassVar[bool] = True
+
+    model_id: str = "tw-eod-trend-quality"
+    version: str = "v1"
+    factor_version: str = trend_quality.FACTOR_VERSION
+    feature_schema_version: str = "live-features-trend-quality-v1"
+    policy_version: str = "live-trend-quality-policy-v1"
+    min_warmup_sessions: int = trend_quality.WARMUP_SESSIONS
+    #: Below this daily std the price is pinned (e.g. a pending tender offer).
+    min_volatility_60d: float = 0.004
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        if self.min_warmup_sessions < trend_quality.WARMUP_SESSIONS or self.min_volatility_60d < 0:
+            raise ValueError("trend quality requires a full-year window")
+
+    def describe(self) -> dict[str, Any]:
+        return {**super().describe(), "hold_top_share": self.hold_top_share, "tied_ranks": "average"}
+
+
+@dataclass(frozen=True)
+class TrendRevenueModel(TrendQualityModel):
+    """Trend quality plus revenue near a one-year high and growing faster; five equal weights."""
+
+    features: ClassVar[tuple[str, ...]] = (*trend_quality.FEATURES, *revenue_momentum.FEATURES)
+    feature_labels: ClassVar[dict[str, str]] = {
+        **TrendQualityModel.feature_labels,
+        "revenue_high_12m": "月營收接近一年新高",
+        "revenue_acceleration": "營收成長加速",
+    }
+
+    model_id: str = "tw-eod-trend-revenue"
+    factor_version: str = f"{trend_quality.FACTOR_VERSION}+{revenue_momentum.FACTOR_VERSION}"
+    feature_schema_version: str = "live-features-trend-revenue-v1"
+    policy_version: str = "live-trend-revenue-policy-v1"
+
+
+#: The model behind the daily list, scores, alerts and brief.
+PRIMARY_LIVE_MODEL: LiveModel = LiveModel()
+#: Frozen every session next to the primary, for comparison only. The one-shot evaluation did not
+#: meet the preregistered rule for replacing the primary: docs/archive/live-trend-quality-preregistration.md.
+SHADOW_LIVE_MODELS: tuple[LiveModel, ...] = (TrendRevenueModel(),)
 
 
 @dataclass(frozen=True)

@@ -348,7 +348,8 @@ class TaiwanDailyBriefService:
                     score_model=" ".join(str(v) for v in (run_model.get("model_id"), run_model.get("version")) if v) or None,
                     ranked_universe=len(ranking_universe) if isinstance(ranking_universe, list) else None,
                 )
-                cur_signals = cur_snap.get("signals") or []
+                # The ledger stores records in canonical order, not in rank order.
+                cur_signals = sorted(cur_snap.get("signals") or [], key=lambda s: s.get("rank") or 0)
                 cur_top10 = cur_signals[:10]
                 cur_syms = {s["symbol"] for s in cur_top10}
 

@@ -271,7 +271,7 @@ def test_live_runs_exposes_horizon_summaries_without_recomputing_ranking(monkeyp
     summary = {"1D": {"horizon": "1D", "evaluated_count": 1, "pending_count": 0,
                        "unavailable_count": 0, "hit_count": 1, "hit_rate_pct": 100.0,
                        "average_return_pct": 1.25}}
-    ledger = SimpleNamespace(list_runs=lambda limit: [{
+    ledger = SimpleNamespace(list_runs=lambda limit, model_key=None: [{
         "model_key": "live-model", "session": "2026-09-23", "snapshot_hash": "hash",
         "frozen_at": "2026-09-23T16:30:00+08:00", "signal_count": 1,
         "recommendation_status": "tracking", "outcome_summary": summary,

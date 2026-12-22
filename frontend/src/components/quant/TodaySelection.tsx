@@ -76,7 +76,8 @@ function useTodayQuantSelectionInternal() {
   })
   const runData = run.data
   const validRun = expectedRun && runData && runData.session === models.data?.expected_session && runData.audit_status === 'ok' ? runData : null
-  const signals = validRun?.snapshot.signals ?? []
+  // 帳本以內容正規化保存，陣列順序不代表名次。
+  const signals = useMemo(() => [...(validRun?.snapshot.signals ?? [])].sort((a, b) => a.rank - b.rank), [validRun])
   const ranking = validRun?.snapshot.ranking ?? []
   const featureMap = useMemo(() => new Map((runData?.snapshot.features ?? []).map(item => [item.symbol, item])), [runData])
   const loading = models.isLoading || runs.isLoading || (!models.isError && !runs.isError && expectedRun && run.isLoading)
@@ -181,6 +182,7 @@ export function TodaySelection({ symbol, onResearchContext }: { symbol?: string;
 
       {validRun?.outcome_summary ? <div aria-label="每日推薦績效" className="mb-3 grid gap-2 text-xs sm:grid-cols-3">{(['1D', '5D', '20D'] as const).map(horizon => <div key={horizon} className="rounded border border-border/60 bg-surface/60 px-2 py-1.5"><span className="font-semibold">{horizon}</span><span className="ml-2 text-muted">{horizonLabel(validRun.outcome_summary?.[horizon])}</span></div>)}</div> : null}
 
+      {validRun && signals.length > 0 ? <p className="mb-2 text-xs text-muted">歷史測試（2016 至 2026-08，扣除交易成本）：這個排序的前 10 名持有 20 個交易日，44% 賺錢，最差的一成虧損超過 21%；平均報酬靠少數大漲股拉高。</p> : null}
       {loading ? <div className="flex items-center gap-2 py-5 text-xs text-muted" role="status"><Loader2 className="h-4 w-4 animate-spin" />讀取最新已完成的 live 排名…</div> : null}
       {error ? <div className="flex items-center justify-between gap-2 py-2 text-xs text-muted" role="alert"><span>Live Quant 或行情資料目前無法完整讀取，請稍後重試。</span><button type="button" onClick={() => { selection.refetch(); if (symbols.length) void quotes.refetch() }} className="inline-flex items-center gap-1"><RefreshCw className="h-3 w-3" />重試</button></div> : null}
       {!loading && !error && !latest ? <p className="py-4 text-xs text-muted">目前尚無已完成的 live 排名；資料不足或非交易日不會以歷史 OOS 代替。<span className="ml-1">目前尚無正式推薦</span>{liveReadiness?.reasons?.length ? `（${liveReadiness.reasons.join('、')}）` : ''}</p> : null}

@@ -1262,7 +1262,7 @@ export interface TaiwanLiveQuantRun {
     data_cutoff?: string
     usage_scope: string
     validation_state: string
-    model: { model_key: string; version?: string; top_n: number; validation_state: string }
+    model: { model_key: string; model_id?: string; version?: string; top_n: number; validation_state: string }
     ranking?: TaiwanLiveQuantRank[]
     signals: TaiwanLiveQuantSignal[]
     features: Array<Record<string, unknown> & { symbol: string }>
@@ -3343,7 +3343,8 @@ export const api = {
 
   taiwanQuantLiveModels: () =>
     request<{
-      configured_model: { model_key: string; top_n: number }
+      configured_model: { model_key: string; top_n: number; model_id?: string; version?: string }
+      activations?: Array<{ model_key: string; model_id?: string; version?: string; first_live_session?: string }>
       latest_operation: unknown
       expected_session: string | null
       current_run_valid: boolean
@@ -3357,8 +3358,10 @@ export const api = {
       '/api/taiwan/quant/live/models',
     ),
 
-  taiwanQuantLiveRuns: (limit = 30) =>
-    request<{ runs: TaiwanLiveQuantRunSummary[] }>(`/api/taiwan/quant/live/runs?limit=${limit}`),
+  taiwanQuantLiveRuns: (limit = 30, modelKey?: string) =>
+    request<{ runs: TaiwanLiveQuantRunSummary[] }>(
+      `/api/taiwan/quant/live/runs?limit=${limit}${modelKey ? `&model_key=${encodeURIComponent(modelKey)}` : ''}`,
+    ),
 
   taiwanQuantLiveRun: (modelKey: string, session: string) =>
     request<TaiwanLiveQuantRun>(

@@ -62,7 +62,7 @@ def test_live_quant_alerts_are_persisted_before_sse_and_external_dispatch(monkey
     event = {"alert_id": "quant-event", "symbol": "2330.TWSE", "message": "原始"}
     calls = []
     monkeypatch.setattr(settings, "data_dir", tmp_path)
-    monkeypatch.setattr(live_runner, "LiveModel", lambda: SimpleNamespace(key="model"))
+    monkeypatch.setattr(live_runner, "PRIMARY_LIVE_MODEL", SimpleNamespace(key="model"))
 
     class Ledger:
         def read_run(self, _model_key, _session):
@@ -106,7 +106,7 @@ def test_live_quant_duplicate_alert_is_not_dispatched(monkeypatch, tmp_path):
 
     event = {"alert_id": "duplicate-live-event", "symbol": "2330.TWSE"}
     monkeypatch.setattr(settings, "data_dir", tmp_path)
-    monkeypatch.setattr(live_runner, "LiveModel", lambda: SimpleNamespace(key="model"))
+    monkeypatch.setattr(live_runner, "PRIMARY_LIVE_MODEL", SimpleNamespace(key="model"))
 
     class Ledger:
         def read_run(self, _model_key, _session):
