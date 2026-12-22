@@ -231,6 +231,10 @@ class TaiwanIndustryIntelligenceService:
 
         # A missing security/exchange invalidates that day's market denominator.
         amounts = hist.filter(pl.col("amount").is_finite() & (pl.col("amount") >= 0)) if not hist.is_empty() else hist
+        if not amounts.is_empty():
+            amounts = amounts.select("date", "symbol", "industry", "amount")
+            amounts = pl.concat([amounts, self._official_amounts(master, sessions).join(
+                amounts.select("date", "symbol"), on=["date", "symbol"], how="anti")])
         market_amounts = amounts.group_by("date").agg(
             pl.col("symbol").n_unique().alias("n"), pl.col("amount").sum().alias("market_amount"),
         ).filter((pl.col("n") == master.height) & (pl.col("market_amount") > 0)) if not amounts.is_empty() else pl.DataFrame()
@@ -255,6 +259,23 @@ class TaiwanIndustryIntelligenceService:
                 turnover_share=current_metric, average_turnover_share_20d=average_metric, turnover_share_delta_pp=delta_metric,
             ))
         return IndustryRotationSnapshot(date=str(target), industries=rows)
+
+    def _official_amounts(self, master: pl.DataFrame, sessions: list[date]) -> pl.DataFrame:
+        """Turnover from the exchange's own full-market snapshot; absent from it means zero.
+
+        Suspended stocks have no price row and new listings reach the daily store late, so
+        without this a handful of them blanks every industry's share.  A day without the
+        exchange's snapshot proves nothing and stays missing.
+        """
+        census = self.evidence_store.read_range(None, sessions[0], sessions[-1])
+        published = census.filter(pl.col("date").is_in(sessions)).select("date", "exchange").unique()
+        traded = census.select(
+            "date", (pl.col("raw_code") + "." + pl.col("exchange")).alias("symbol"), "amount")
+        return published.join(
+            master.select("symbol", "industry", pl.col("symbol").str.split(".").list.last().alias("exchange")),
+            on="exchange",
+        ).join(traded, on=["date", "symbol"], how="left").select(
+            "date", "symbol", "industry", pl.col("amount").fill_null(0.0))
 
     def _resolve_lookback_dates(self, target_date: date) -> tuple[date | None, date | None, date | None]:
         """Resolve previous trading day, 5-session lookback base date, and 20-session lookback base date.

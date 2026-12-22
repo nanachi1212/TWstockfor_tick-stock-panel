@@ -418,8 +418,10 @@ export interface ChipRankingTracking {
   other_definition_days: number
   days: ChipTrackingDay[]
 }
+/** Recently listed or suspended stocks have no 20-day return, so the chart asks for most of an industry, not all. */
+export const ROTATION_MIN_COVERAGE = 0.9
 export function rotationPoints(rows: IndustryRotationRow[]) {
-  return rows.filter(r => r.relative_strength_20d.status === 'available'
+  return rows.filter(r => r.relative_strength_20d.coverage.observed_observations >= ROTATION_MIN_COVERAGE * r.relative_strength_20d.coverage.expected_observations
     && r.turnover_share_delta_pp.status === 'available'
     && r.relative_strength_20d.value !== null && r.turnover_share_delta_pp.value !== null)
     .map(r => ({ name: r.industry, value: [r.relative_strength_20d.value! * 100, r.turnover_share_delta_pp.value!] }))

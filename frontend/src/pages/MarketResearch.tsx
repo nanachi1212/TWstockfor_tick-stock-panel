@@ -77,12 +77,12 @@ function Rotation({ rows }: { rows: IndustryRotationRow[] }) {
     series: [{ type: 'scatter', symbolSize: 14, data: points, itemStyle: { color: RADIX.brand }, label: { show: true, formatter: '{b}', position: 'top', color: textColor }, markLine: { silent: true, symbol: 'none', label: { show: false }, lineStyle: { color: textColor }, data: [{ xAxis: 0 }, { yAxis: 0 }] } }],
   }
   return <div className="space-y-4">
-    <Help open label="名詞說明">RS＝產業等權報酬－全市場股票等權報酬，採原始收盤價，未排除除權息影響。成交值占比採每日產業成交值／全市場股票成交值，20D 為每日占比的算術平均；變化＝當日占比－20D 平均（百分點）。ETF 不納入產業輪動。</Help>
+    <Help open label="名詞說明">RS＝產業等權報酬－全市場股票等權報酬，採還原收盤價，停牌或上市未滿期間的股票不列入報酬平均。成交值占比採每日產業成交值／全市場股票成交值，20D 為每日占比的算術平均；變化＝當日占比－20D 平均（百分點）。ETF 不納入產業輪動。</Help>
     <div className="rounded-lg border border-border bg-surface p-3">
       <div className="grid grid-cols-2 gap-2 text-xs text-secondary"><span>左上：落後、資金增加</span><span className="text-right">右上：領先、資金增加</span></div>
       {points.length ? <ReactECharts echarts={echarts} option={option} style={{ height: 390 }} /> : <p className="py-12 text-center text-muted">完整資料不足，尚無可繪製的產業。</p>}
       <div className="grid grid-cols-2 gap-2 text-xs text-secondary"><span>左下：落後、資金減少</span><span className="text-right">右下：領先、資金減少</span></div>
-      <p className="mt-3 text-xs text-muted">僅繪製 20D RS 與占比變化皆完整的產業（{points.length}/{rows.length}）。部分資料可於下表查看。</p>
+      <p className="mt-3 text-xs text-muted">僅繪製 20D RS 至少涵蓋九成股價、且占比變化完整的產業（{points.length}/{rows.length}）。部分資料可於下表查看。</p>
     </div>
     <div className="overflow-x-auto rounded-lg border border-border"><table className="w-full text-sm md:min-w-[800px] max-md:[&_th]:px-2 max-md:[&_td]:px-2">
       <thead className="bg-elevated text-xs text-secondary"><tr>{[['產業', ''], ['5D RS', ''], ['20D RS', ''], ['當日成交值占比', 'hidden md:table-cell'], ['20D 平均占比', 'hidden md:table-cell'], ['變化（pp）', '']].map(([t, hide]) => <th key={t} className={`p-3 text-right first:text-left ${hide}`}>{t}</th>)}</tr></thead>

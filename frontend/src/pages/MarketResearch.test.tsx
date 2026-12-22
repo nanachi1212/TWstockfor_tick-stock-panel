@@ -248,4 +248,11 @@ describe('Market research product UI', () => {
   it('omits incomplete points and keeps RS and percentage-point units separate', () => {
     expect(rotationPoints([industry(), industry('partial'), industry('unavailable')])).toEqual([{ name: '半導體業', value: [2, 5] }])
   })
+  it('draws an industry whose newest listings have no 20-day return yet, but not a thinly covered one', () => {
+    const covered = (observed: number) => {
+      const rs = metric(0.02, 'partial')
+      return { ...industry(), relative_strength_20d: { ...rs, coverage: { ...rs.coverage, expected_observations: 100, observed_observations: observed } } }
+    }
+    expect(rotationPoints([covered(96), covered(80)])).toHaveLength(1)
+  })
 })
