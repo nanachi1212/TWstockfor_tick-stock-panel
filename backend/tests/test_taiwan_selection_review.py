@@ -15,12 +15,14 @@ from __future__ import annotations
 
 from datetime import date, datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import polars as pl
 import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app
+from app.taiwan.corporate_actions import CorporateActionEvent, event_market_open
 from app.taiwan.daily_store import TaiwanDailyStore
 from app.taiwan.selection_review_models import (
     SaveSelectionSnapshotRequest,
@@ -157,6 +159,35 @@ def test_snapshot_save_and_immutability(review_service: TaiwanSelectionReviewSer
     assert len(summary_list) == 1
     assert summary_list[0].snapshot_id == saved.snapshot_id
     assert summary_list[0].selected_count == 2
+
+
+def test_research_returns_do_not_count_an_ex_date_as_a_loss(tmp_path, mock_daily_store):
+    def event(symbol, day, factor, status="verified"):
+        return CorporateActionEvent(
+            symbol=symbol, exchange="TWSE", effective_date=day, effective_at=event_market_open(day),
+            event_type="cash_dividend", previous_close=1000.0, reference_price=1000 * factor,
+            factor=factor if status == "verified" else None, cash_dividend=None, free_share_ratio=None,
+            reduction_ratio=None, source="TWT49U", source_url="u", retrieved_at=event_market_open(day), status=status)
+
+    events = (
+        event("2330.TWSE", date(2026, 8, 3), 0.5),  # already in the entry close
+        event("2330.TWSE", date(2026, 8, 10), 0.75),
+        event("2454.TWSE", date(2026, 8, 11), 0.9, status="data_insufficient"),
+        event(DEFAULT_BENCHMARK_SYMBOL, date(2026, 8, 31), 0.9))
+    service = TaiwanSelectionReviewService(
+        path=tmp_path / "snap.json", daily_store=mock_daily_store,
+        action_store=SimpleNamespace(observed_events=lambda: events, path=tmp_path / "events.parquet"))
+    saved = service.save_snapshot(SaveSelectionSnapshotRequest(
+        strategy_id="s", strategy_name="s", as_of_date="2026-08-03", market_context_summary="",
+        items=[SelectionSnapshotItem(symbol="2330.TWSE", name="台積電", rank=1, price=1000.0),
+               SelectionSnapshotItem(symbol="2454.TWSE", name="聯發科", rank=2, price=1200.0)]))
+    review = service.review_snapshot(saved)
+    tsmc, mediatek = review.evaluated_items
+    assert (tsmc.h1d_return_pct, tsmc.h5d_return_pct) == (1.0, 40.0)  # 1050 / (1000 * 0.75)
+    assert tsmc.h20d_return_pct == round((1100 / 750 - 1) * 100, 2)
+    assert mediatek.h5d_return_pct == -4.17
+    assert mediatek.h20d_status == "unavailable" and mediatek.h20d_return_pct is None
+    assert review.h20d_bm_avg_return_pct == round((189 / 162 - 1) * 100, 2)
 
 
 def test_horizon_review_and_benchmark(review_service: TaiwanSelectionReviewService):

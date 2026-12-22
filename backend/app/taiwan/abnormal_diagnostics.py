@@ -56,6 +56,8 @@ from typing import Any, Literal
 import polars as pl
 from pydantic import BaseModel, Field
 
+from app.taiwan.adjust import adjust_display_history
+from app.taiwan.corporate_actions import CorporateActionStore, apply_ex_day_reference
 from app.taiwan.daily_store import TaiwanDailyStore
 from app.taiwan.daily_update import DatasetFreshnessStatus, resolve_target_latest_trading_date
 from app.taiwan.industry_intelligence import (
@@ -188,8 +190,10 @@ class TaiwanAbnormalDiagnosticsService:
         security_master: TaiwanSecurityMaster | None = None,
         market_intel_svc: TaiwanMarketIntelligenceService | None = None,
         industry_intel_svc: TaiwanIndustryIntelligenceService | None = None,
+        action_store: CorporateActionStore | None = None,
     ) -> None:
         self.calendar = calendar or TaiwanTradingCalendar()
+        self.action_store = action_store or CorporateActionStore()
         self.daily_store = daily_store or TaiwanDailyStore()
         self.inst_store = inst_store or TaiwanInstitutionalStore()
         self.margin_store = margin_store or TaiwanMarginStore()
@@ -292,6 +296,27 @@ class TaiwanAbnormalDiagnosticsService:
             overall_status=market_snap.data_quality.overall_status,
         )
 
+        # On an ex-date the change is measured from the official reference price; a missing
+        # reference leaves the change unavailable instead of reporting the gap as a crash.
+        if not df_prev_daily.is_empty() and not df_target_daily.is_empty():
+            changes = apply_ex_day_reference(
+                df_target_daily.select("symbol", "close").join(
+                    df_prev_daily.select("symbol", pl.col("close").alias("prev_close")), on="symbol", how="left",
+                ).with_columns(pl.lit(None, pl.Float64).alias("change_pct"), pl.lit(target).alias("_max_d")),
+                target, self.action_store.events_for_price_reference(target))
+            prev_close_map = dict(changes.select("symbol", "prev_close").iter_rows())
+        else:
+            prev_close_map = {}
+
+        # The 5-session baselines are put on the target session's price basis and share count.
+        unusable_basis: set[str] = set()
+        if not df_p5_daily.is_empty() and not df_target_daily.is_empty():
+            window, unusable_basis = adjust_display_history(
+                pl.concat([df_p5_daily, df_target_daily], how="diagonal_relaxed"), self.action_store)
+            newest_epoch = pl.col("_share_count_epoch") == pl.col("_share_count_epoch").max().over("symbol")
+            df_p5_daily = window.with_columns(
+                pl.when(newest_epoch).then(pl.col("volume")).alias("volume")).filter(pl.col("date") < target)
+
         # 7. Aggregate Baseline Statistics with Polars
         p5_vol_stats = df_p5_daily.group_by("symbol").agg([
             pl.col("volume").mean().alias("mean_vol_5d"),
@@ -318,12 +343,11 @@ class TaiwanAbnormalDiagnosticsService:
         if not df_p5_daily.is_empty():
             earliest_p5 = df_p5_daily.filter(pl.col("date") == prior_5_dates[0])
             for row in earliest_p5.iter_rows(named=True):
-                if row["close"] is not None and row["close"] > 0:
+                if row["close"] is not None and row["close"] > 0 and row["symbol"] not in unusable_basis:
                     c5_base_map[row["symbol"]] = float(row["close"])
 
         # Construct lookup maps for fast row generation
         target_daily_map = {r["symbol"]: r for r in df_target_daily.iter_rows(named=True)} if not df_target_daily.is_empty() else {}
-        prev_daily_map = {r["symbol"]: r for r in df_prev_daily.iter_rows(named=True)} if not df_prev_daily.is_empty() else {}
         p5_vol_map = {r["symbol"]: r for r in p5_vol_stats.iter_rows(named=True)} if not p5_vol_stats.is_empty() else {}
         target_inst_map = {r["symbol"]: r for r in df_target_inst.iter_rows(named=True)} if not df_target_inst.is_empty() else {}
         p20_inst_map = {r["symbol"]: r for r in p20_inst_stats.iter_rows(named=True)} if not p20_inst_stats.is_empty() else {}
@@ -347,7 +371,6 @@ class TaiwanAbnormalDiagnosticsService:
             if not t_daily:
                 continue  # untraded / missing in daily snapshot
 
-            p_daily = prev_daily_map.get(sym)
             t_inst = target_inst_map.get(sym)
             t_margin = target_margin_map.get(sym)
             v_stat = p5_vol_map.get(sym)
@@ -355,7 +378,7 @@ class TaiwanAbnormalDiagnosticsService:
             m_stat = p20_margin_map.get(sym)
 
             close_p = float(t_daily["close"]) if t_daily["close"] is not None else None
-            prev_close_p = float(p_daily["close"]) if (p_daily and p_daily["close"] is not None) else None
+            prev_close_p = prev_close_map.get(sym)
             vol = float(t_daily["volume"]) if t_daily["volume"] is not None else None
             amt = float(t_daily["amount"]) if t_daily["amount"] is not None else None
 
