@@ -2,6 +2,7 @@ from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
 
+import polars as pl
 import pytest
 
 from app.api import buy_points
@@ -34,6 +35,32 @@ def data(**kwargs):
         symbol="2330.TWSE", name="台積電", risk_data_available=True,
         quant_universe=True, **kwargs,
     )
+
+
+@pytest.mark.parametrize("covered", [True, False])
+def test_daily_data_reads_an_ex_dividend_gap_as_no_pullback(monkeypatch, covered):
+    from app.taiwan import buy_point_service, corporate_actions, daily_store
+
+    days = pl.date_range(date(2026, 7, 1), date(2026, 7, 31), eager=True)
+    raw = [100.0] * 30 + [95.0]  # NT$5 ex-dividend on the last day
+    frame = pl.DataFrame({"symbol": "2330.TWSE", "date": days, "open": raw, "high": raw, "low": raw,
+                          "close": raw, "volume": 1000.0})
+    event = corporate_actions.CorporateActionEvent(
+        symbol="2330.TWSE", exchange="TWSE", effective_date=days[-1],
+        effective_at=corporate_actions.event_market_open(days[-1]), event_type="cash_dividend",
+        previous_close=100.0, reference_price=95.0, factor=0.95, cash_dividend=5.0, free_share_ratio=None,
+        reduction_ratio=None, source="TWT49U", source_url="https://www.twse.com.tw/",
+        retrieved_at=corporate_actions.event_market_open(days[-1]), status="verified",
+        precision_method="official_reference_ratio")
+    monkeypatch.setattr(daily_store.TaiwanDailyStore, "read_all", lambda self, symbols: frame)
+    monkeypatch.setattr(corporate_actions.CorporateActionStore, "read_verified_window",
+                        lambda self, start, end: (event,) if covered else None)
+    rows, as_of = buy_point_service.daily_data("2330.TWSE")
+    if not covered:
+        assert (rows, as_of) == ([], None)
+        return
+    assert as_of == "2026-07-31"
+    assert {round(row["close"], 6) for row in rows} == {95.0}
 
 
 def test_catalog_has_ten_presets():

@@ -148,6 +148,8 @@ class PlanLevels(BaseModel):
     breakout_trigger: float | None = None
     stop_price: float
     evidence_as_of: str
+    #: Close the levels were set on; a different reference price today means an ex-date.
+    evidence_close: float | None = None
     plan_identity: str
 
 
@@ -562,7 +564,8 @@ def _plan(facts: BeginnerFacts, state: SelectionState, signal: BuyPointSignal | 
         entry_zone_low=plan.entry_zone_low, entry_zone_high=plan.entry_zone_high,
         reference_high=plan.reference_high, breakout_trigger=plan.breakout_trigger,
         stop_price=plan.stop_price,
-        evidence_as_of=plan.evidence_as_of.isoformat(), plan_identity=plan.plan_identity,
+        evidence_as_of=plan.evidence_as_of.isoformat(), evidence_close=_finite(rows[-1].get("close")),
+        plan_identity=plan.plan_identity,
     ), None
 
 
