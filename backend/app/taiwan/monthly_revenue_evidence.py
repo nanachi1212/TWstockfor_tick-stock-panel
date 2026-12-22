@@ -51,6 +51,17 @@ ISSUER_KINDS: dict[str, str] = {"0": "domestic", "1": "foreign"}
 # Latest three revenue months plus their year-ago months: enough for the
 # latest YoY, the previous month's YoY and MoM without inventing a series.
 WINDOW_MONTH_OFFSETS = (1, 2, 3, 13, 14, 15)
+# Months between the window and its year-ago half. With the year-ago column of
+# every page they give 24 revenue months. Closed months are rarely corrected.
+HISTORY_MONTH_OFFSETS = tuple(range(4, 13))
+HISTORY_REFETCH_AFTER = timedelta(days=30)
+HISTORY_MONTHS = 12
+# Issuers file a month by the 10th of the next one (a holiday can move that by a
+# few days), so from the 13th that month's page is complete for every issuer.
+FILING_DEADLINE_DAY = 10
+DUE_DAY = 13
+# 2: rows also carry the page's year-ago revenue column.
+ROWS_VERSION = 2
 REFETCH_AFTER = timedelta(hours=20)
 MAX_UNREACHABLE = 3  # consecutive connection failures before a refresh gives up
 MAX_EVIDENCE_AGE = timedelta(days=4)
@@ -76,6 +87,7 @@ class RevenuePageRow:
     name: str
     revenue_thousand_twd: int | None
     previous_month_thousand_twd: int | None
+    year_ago_thousand_twd: int | None = None
 
 
 @dataclass(frozen=True)
@@ -102,6 +114,24 @@ class RevenueEvidenceSnapshot:
     digest: str | None = None
 
 
+@dataclass(frozen=True)
+class RevenueHistory:
+    """24 months of official revenue per issuer code, ending at the latest month due at ``cutoff``.
+
+    ``values[code][period]`` is thousand TWD, keyed by code because an issuer that moves
+    from TPEx to TWSE leaves its older months on the other board's pages. The latest 12
+    months come from their own pages, the 12 before them from the year-ago column of the
+    same pages.
+    """
+
+    cutoff: datetime
+    status: Literal["available", "incomplete"]
+    due_period: str
+    values: dict[str, dict[str, int]] = field(default_factory=dict)
+    missing_pages: list[str] = field(default_factory=list)
+    digest: str | None = None
+
+
 # ─────────────────────────────────────────────────────────────
 # Parsing
 # ─────────────────────────────────────────────────────────────
@@ -119,6 +149,16 @@ def shift_period(period: str, months: int) -> str:
 def window_periods(today: date) -> list[str]:
     current = month_period(today.year, today.month)
     return [shift_period(current, offset) for offset in WINDOW_MONTH_OFFSETS]
+
+
+def history_periods(today: date) -> list[str]:
+    current = month_period(today.year, today.month)
+    return [shift_period(current, offset) for offset in HISTORY_MONTH_OFFSETS]
+
+
+def due_period(today: date) -> str:
+    """Latest revenue month that every issuer must already have published."""
+    return shift_period(month_period(today.year, today.month), 1 if today.day >= DUE_DAY else 2)
 
 
 def expected_page_keys(cutoff: datetime) -> list[tuple[str, str, str]]:
@@ -186,6 +226,7 @@ def parse_revenue_page(html: str, *, period: str) -> RevenuePage:
             raw_code=cells[0], name=cells[1],
             revenue_thousand_twd=_thousand(cells[2]),
             previous_month_thousand_twd=_thousand(cells[3]),
+            year_ago_thousand_twd=_thousand(cells[4]),
         )
         if cells[0] in rows and rows[cells[0]] != row:
             conflicted.add(cells[0])
@@ -209,11 +250,17 @@ def _aware(value: str) -> datetime:
     return parsed
 
 
+def _after_deadline(period: str, observed: datetime) -> bool:
+    published = shift_period(period, -1)
+    deadline = date(int(published[:4]), int(published[5:7]), FILING_DEADLINE_DAY)
+    return observed.astimezone(TAIPEI).date() > deadline
+
+
 @lru_cache(maxsize=512)
-def _load_rows(path: str, sha: str) -> dict[str, tuple[str, int | None, int | None]]:
+def _load_rows(path: str, sha: str) -> dict[str, tuple[str, int | None, int | None, int | None]]:
     """Content-addressed rows are immutable, so caching by digest is safe."""
     payload = json.loads(Path(path).read_text(encoding="utf-8"))
-    return {row[0]: (row[1], row[2], row[3]) for row in payload}
+    return {row[0]: (row[1], row[2], row[3], row[4] if len(row) > 4 else None) for row in payload}
 
 
 class MonthlyRevenueEvidenceStore:
@@ -251,12 +298,13 @@ class MonthlyRevenueEvidenceStore:
                 self._write_once(self.root / "raw" / f"{record['raw_sha256']}.html.gz", gzip.compress(raw))
             if page is not None and page.status == "available":
                 payload = json.dumps(
-                    [[r.raw_code, r.name, r.revenue_thousand_twd, r.previous_month_thousand_twd]
-                     for r in page.rows],
+                    [[r.raw_code, r.name, r.revenue_thousand_twd, r.previous_month_thousand_twd,
+                      r.year_ago_thousand_twd] for r in page.rows],
                     ensure_ascii=False, separators=(",", ":"),
                 ).encode("utf-8")
                 record["rows_sha256"] = hashlib.sha256(payload).hexdigest()
                 record["row_count"] = len(page.rows)
+                record["rows_version"] = ROWS_VERSION
                 self._write_once(self._rows_path(record["rows_sha256"]), payload)
             # Content files land before the ledger line, so readers never see
             # a fetch that references missing rows.
@@ -290,7 +338,7 @@ class MonthlyRevenueEvidenceStore:
             records.append(record)
         return sorted(records, key=lambda r: (_aware(r["retrieved_at"]), r["fetch_id"]))
 
-    def rows(self, sha: str) -> dict[str, tuple[str, int | None, int | None]]:
+    def rows(self, sha: str) -> dict[str, tuple[str, int | None, int | None, int | None]]:
         return _load_rows(str(self._rows_path(sha)), sha)
 
     def evidence_as_of(
@@ -303,7 +351,10 @@ class MonthlyRevenueEvidenceStore:
         if not successes:
             return RevenueEvidenceSnapshot(cutoff=cutoff, status="missing")
         first_observed = min(_aware(r["retrieved_at"]) for r in successes)
-        before = [r for r in successes if _aware(r["retrieved_at"]) < cutoff]
+        # History pages only feed ``history_as_of``; they are not part of this window.
+        history_only = set(history_periods(cutoff.astimezone(TAIPEI).date()))
+        before = [r for r in successes
+                  if _aware(r["retrieved_at"]) < cutoff and r["period"] not in history_only]
         if not before:
             return RevenueEvidenceSnapshot(
                 cutoff=cutoff, status="not_observed_before_cutoff",
@@ -350,7 +401,7 @@ class MonthlyRevenueEvidenceStore:
                 continue
             visible = self._value_history(history[key])
             year, month = int(period[:4]), int(period[5:7])
-            for code, (name, revenue, previous) in self.rows(record["rows_sha256"]).items():
+            for code, (name, revenue, previous, _year_ago) in self.rows(record["rows_sha256"]).items():
                 if previous is not None:
                     stated_previous[(market, code, shift_period(period, 1))] = (previous, record["run_id"])
                 if revenue is None:
@@ -395,6 +446,45 @@ class MonthlyRevenueEvidenceStore:
             page_count=len(chosen), stale_page_count=stale, digest=digest,
         )
 
+    def history_as_of(self, cutoff: datetime) -> RevenueHistory:
+        """Every issuer's latest 24 due months, as last observed before ``cutoff``.
+
+        A page counts only when it was read after its filing deadline: an earlier copy
+        would show late filers as missing. One missing page makes the whole history
+        incomplete, because it silently drops a board, an issuer kind or a month.
+        """
+        if cutoff.tzinfo is None:
+            raise ValueError("cutoff must be timezone-aware")
+        due = due_period(cutoff.astimezone(TAIPEI).date())
+        periods = [shift_period(due, back) for back in range(HISTORY_MONTHS)]
+        chosen: dict[tuple[str, str, str], dict[str, Any]] = {}
+        for record in self.fetches():  # sorted by time, so the last match wins
+            retrieved = _aware(record["retrieved_at"])
+            if (record["status"] == "available" and record.get("rows_version", 1) >= ROWS_VERSION
+                    and record["period"] in periods and retrieved < cutoff
+                    and _after_deadline(record["period"], retrieved)):
+                chosen[(record["market"], record["kind"], record["period"])] = record
+        expected = [(m, k, p) for m in BOARDS for k in ISSUER_KINDS for p in periods]
+        missing = ["/".join(key) for key in expected if key not in chosen]
+        if missing:
+            return RevenueHistory(cutoff=cutoff, status="incomplete", due_period=due, missing_pages=missing)
+        values: dict[str, dict[str, int]] = {}
+        conflicted: set[str] = set()
+        for market, kind, period in expected:
+            rows = self.rows(chosen[(market, kind, period)]["rows_sha256"])
+            for code, (_name, revenue, _previous, year_ago) in rows.items():
+                months = values.setdefault(code, {})
+                for month, value in ((period, revenue), (shift_period(period, 12), year_ago)):
+                    if value is not None and months.setdefault(month, value) != value:
+                        conflicted.add(code)  # two boards disagree about one month
+        for code in conflicted:
+            del values[code]
+        identity = sorted((*key, record["rows_sha256"]) for key, record in chosen.items())
+        return RevenueHistory(
+            cutoff=cutoff, status="available", due_period=due, values=values,
+            digest=hashlib.sha256(json.dumps(identity).encode("utf-8")).hexdigest(),
+        )
+
     def _value_history(self, records: Iterable[dict[str, Any]]) -> dict[str, tuple[str, int]]:
         """Per issuer: when the latest value was first seen and its revision number."""
         state: dict[str, tuple[int | None, str, int]] = {}
@@ -403,7 +493,7 @@ class MonthlyRevenueEvidenceStore:
             if record["status"] != "available" or record["rows_sha256"] == previous_sha:
                 continue
             previous_sha = record["rows_sha256"]
-            for code, (_name, revenue, _previous) in self.rows(record["rows_sha256"]).items():
+            for code, (_name, revenue, _previous, _year_ago) in self.rows(record["rows_sha256"]).items():
                 current = state.get(code)
                 if current is None:
                     state[code] = (revenue, record["retrieved_at"], 1)
@@ -438,12 +528,18 @@ class MonthlyRevenueEvidenceStore:
 # Refresh (user-triggered update flow only; never from the screener)
 # ─────────────────────────────────────────────────────────────
 
+def _still_fresh(record: dict[str, Any], now: datetime, refetch_after: timedelta) -> bool:
+    if record["status"] == "available" and record.get("rows_version", 1) < ROWS_VERSION:
+        return False  # read before the year-ago column was kept
+    return now - _aware(record["retrieved_at"]) < refetch_after
+
+
 def refresh_monthly_revenue_evidence(
     store: MonthlyRevenueEvidenceStore | None = None, *,
     now: datetime | None = None, client: Any = None,
     refetch_after: timedelta = REFETCH_AFTER,
 ) -> dict[str, Any]:
-    """Fetch the official window pages in market batches, skipping fresh ones."""
+    """Fetch the official window and history pages in market batches, skipping fresh ones."""
     from app.taiwan.providers.http import DEFAULT_USER_AGENT, taiwan_client
 
     store = store or MonthlyRevenueEvidenceStore()
@@ -455,6 +551,13 @@ def refresh_monthly_revenue_evidence(
     periods = list(dict.fromkeys(
         window_periods(local.date()) + window_periods((local + MAX_EVIDENCE_AGE).date())
     ))
+    history = [period for period in history_periods(local.date()) if period not in periods]
+    # Window pages first: the screener needs them today, history changes once a month.
+    pages = [
+        (market, kind, period, max_age)
+        for months, max_age in ((periods, refetch_after), (history, HISTORY_REFETCH_AFTER))
+        for market in BOARDS for kind in ISSUER_KINDS for period in months
+    ]
     owned = client is None
     client = client or taiwan_client(timeout=30.0, headers={"User-Agent": DEFAULT_USER_AGENT})
     summary: dict[str, Any] = {
@@ -466,15 +569,13 @@ def refresh_monthly_revenue_evidence(
     # fetches recorded below never change another page's answer. ``fetches()`` is
     # sorted by time, so the last assignment is the latest success.
     last_success = {
-        (r["market"], r["kind"], r["period"]): _aware(r["retrieved_at"])
+        (r["market"], r["kind"], r["period"]): r
         for r in store.fetches() if r["status"] in ("available", "not_published")
     }
     try:
-        for market, kind, period in (
-            (market, kind, period) for market in BOARDS for kind in ISSUER_KINDS for period in periods
-        ):
+        for market, kind, period, max_age in pages:
             last = last_success.get((market, kind, period))
-            if last is not None and now - last < refetch_after:
+            if last is not None and _still_fresh(last, now, max_age):
                 summary["skipped_fresh"] += 1
                 continue
             url = page_url(market, kind, period)
