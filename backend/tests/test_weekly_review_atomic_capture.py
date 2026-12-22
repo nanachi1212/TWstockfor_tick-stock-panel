@@ -10,6 +10,7 @@ import pytest
 from test_weekly_selection_review import STRATEGY, prices
 
 from app.taiwan import events_service, selection_review_service, weekly_selection_review
+from app.taiwan.corporate_actions import CorporateActionStore
 from app.taiwan.daily_store import TaiwanDailyStore
 from app.taiwan.institutional_store import TaiwanInstitutionalStore
 from app.taiwan.margin_store import TaiwanMarginStore
@@ -46,6 +47,8 @@ def close_run(taiwan_data_env, monkeypatch):
     monkeypatch.setattr(TaiwanSelectionReviewService, "_action_coverage_evidence", lambda self: {
         "start": day.isoformat(), "end": day.isoformat(), "events_sha256": "fixture", "saved_at": clock[0].isoformat(),
     })
+    # Verified coverage without any corporate action in the indicator window.
+    monkeypatch.setattr(CorporateActionStore, "read_verified_window", lambda self, start, end: ())
     risk = SimpleNamespace(get_cached_regulatory_snapshot=lambda: ([], "available", day.isoformat()),
                            check_symbol_risk_status=lambda *args, **kw: {"is_disposition": False, "is_suspended": False})
     monkeypatch.setattr(events_service, "get_event_service", lambda: risk)
