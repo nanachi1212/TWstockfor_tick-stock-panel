@@ -136,13 +136,33 @@ def live_plan_status(plan: PlanLevels, price: float) -> LiveStatus:
     return "in_zone" if price >= low else "below_zone"
 
 
+def plan_basis_problem(plan: PlanLevels, quote: TaiwanRealtimeQuote) -> str | None:
+    """Why today's raw price cannot be compared with the frozen levels, or None.
+
+    On an ex-dividend, ex-rights or capital-reduction day the exchange's reference price
+    differs from the close the levels were set on, so every level is off by that gap.
+    """
+    if quote.trade_date is not None and quote.trade_date.isoformat() <= plan.evidence_as_of:
+        return None
+    if plan.evidence_close is None or quote.prev_close is None:
+        return "拿不到今日參考價或計畫日收盤，無法確認計畫價位是否適用。"
+    if abs(quote.prev_close - plan.evidence_close) > max(plan.evidence_close, 1.0) * 1e-6:
+        return (f"今日參考價 {quote.prev_close:g} 與計畫日收盤 {plan.evidence_close:g} 不同"
+                "（可能除權息），計畫價位暫不適用。")
+    return None
+
+
 def _unavailable(note: str, price: float | None = None, quote_time: str | None = None) -> RadarLive:
     return RadarLive(status="unavailable", label=LIVE_LABEL["unavailable"],
                      price=price, quote_time=quote_time, note=note)
 
 
 def _ex_today_symbols(service: object) -> set[str]:
-    """Symbols with a corporate action effective today; unknown coverage counts as none."""
+    """Symbols with a known corporate action today.
+
+    Coverage normally ends at the last after-close update, so during the session this is
+    usually empty; ``plan_basis_problem`` is the check that works intraday.
+    """
     try:
         today = taipei_now().date()
         events = service.screener.action_store.read_verified_window(today, today)  # type: ignore[attr-defined]
@@ -177,6 +197,9 @@ def _judge(candidate: BeginnerCandidate, quote: TaiwanRealtimeQuote) -> RadarLiv
     quote_time = quote.quote_time.isoformat() if quote.quote_time else None
     if candidate.trade_plan is None:
         return _unavailable(candidate.plan_unavailable_reason or "這檔目前不提供計畫價位。", price, quote_time)
+    problem = plan_basis_problem(candidate.trade_plan, quote)
+    if problem is not None:
+        return _unavailable(problem, price, quote_time)
     status = live_plan_status(candidate.trade_plan, price)
     if status == "unavailable":
         return _unavailable("計畫價位不完整。", price, quote_time)

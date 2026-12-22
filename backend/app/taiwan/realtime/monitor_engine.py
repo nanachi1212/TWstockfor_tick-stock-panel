@@ -741,6 +741,11 @@ class TaiwanMonitorEngine:
                 return None, EvaluationStatus.SKIPPED_MISSING_FIELD, "Frozen plan metadata unavailable"
             if quote.last_price is None or not math.isfinite(quote.last_price) or quote.last_price <= 0:
                 return None, EvaluationStatus.SKIPPED_MISSING_FIELD, "Live price unavailable"
+            from app.taiwan.beginner_radar import plan_basis_problem
+
+            problem = plan_basis_problem(rule.plan_levels, quote)
+            if problem is not None:
+                return None, EvaluationStatus.NOT_APPLICABLE, problem
 
         # Gate 4: Price Limit Applicability & Calculation
         sec_master = get_security_master()

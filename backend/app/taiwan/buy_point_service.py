@@ -55,12 +55,27 @@ def catalog_map(store: BuyPointStrategyStore) -> dict[str, BuyPointStrategy]:
 
 
 def daily_data(symbol: str) -> tuple[list[dict[str, Any]], str | None]:
+    """Latest 90 bars on today's price basis; none when that basis cannot be proven.
+
+    An ex-date inside the window is a price gap, not a pullback: raw highs would report
+    a false pullback and put the entry zone and breakout level too high.
+    """
+    from app.taiwan.adjust import adjust_indicator_history
+    from app.taiwan.corporate_actions import CorporateActionStore
     from app.taiwan.daily_store import TaiwanDailyStore
 
     frame = TaiwanDailyStore().read_all([symbol])
     if frame.is_empty():
         return [], None
     frame = frame.sort("date").tail(90)
+    start, end = frame["date"].min(), frame["date"].max()
+    events = CorporateActionStore().read_verified_window(start, end)
+    if events is None:
+        return [], None
+    frame, unusable = adjust_indicator_history(
+        frame, [event for event in events if event.symbol == symbol], end)
+    if unusable:
+        return [], None
     rows: list[dict[str, Any]] = []
     for row in frame.iter_rows(named=True):
         item = dict(row)

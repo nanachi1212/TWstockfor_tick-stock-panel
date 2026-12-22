@@ -26,13 +26,13 @@ def _plan(**overrides) -> PlanLevels:
         "rule_version": "trade_plan_v1", "entry_semantics": "pullback_limit",
         "entry_zone_low": 94.0, "entry_zone_high": 97.0, "reference_high": 100.0,
         "breakout_trigger": None, "stop_price": 90.0,
-        "evidence_as_of": AS_OF, "plan_identity": "test",
+        "evidence_as_of": AS_OF, "evidence_close": 99.0, "plan_identity": "test",
     }
     base.update(overrides)
     return PlanLevels(**base)
 
 
-def _quote(price: float | None = 96.0, *, symbol: str = "2330.TWSE", market_status: str = MarketStatus.OPEN.value,
+def _quote(price: float | None = 96.0, *, prev_close: float | None = 99.0, symbol: str = "2330.TWSE", market_status: str = MarketStatus.OPEN.value,
            is_stale: bool = False, status: str = RealtimeStatus.REALTIME.value,
            source_type: str = "first_party_web_endpoint",
            freshness_class: str = "best_effort_near_realtime") -> TaiwanRealtimeQuote:
@@ -43,7 +43,7 @@ def _quote(price: float | None = 96.0, *, symbol: str = "2330.TWSE", market_stat
         freshness_class=freshness_class, is_best_effort=True,
     )
     return TaiwanRealtimeQuote(
-        symbol=symbol, name="台積電", exchange=Exchange.TWSE, last_price=price, prev_close=95.0,
+        symbol=symbol, name="台積電", exchange=Exchange.TWSE, last_price=price, prev_close=prev_close,
         open=95.0, high=price, low=95.0, change=None, change_pct=None, volume=1000, amount=1.0,
         quote_time=now, trade_date=now.date(), market_status=market_status, source_meta=meta,
     )
@@ -125,6 +125,15 @@ def test_ex_dividend_day_voids_the_frozen_plan_levels():
     live = radar_live(candidate, quote, ex_today=True)
     assert live.status == "unavailable" and "除權息" in live.note and live.price == quote.last_price
     assert radar_live(candidate, quote, ex_today=False).status == "in_zone"
+
+
+@pytest.mark.parametrize(("prev_close", "note"), [(95.5, "可能除權息"), (None, "拿不到今日參考價")])
+def test_levels_are_not_compared_when_todays_reference_differs(prev_close, note):
+    """Corporate-action coverage ends at last night's update, so intraday only the reference shows it."""
+    candidate = _pick()
+    live = radar_live(candidate, _quote(price=1.0, prev_close=prev_close))
+    assert live.status == "unavailable" and note in live.note and live.price == 1.0
+    assert radar_live(candidate, _quote(price=1.0)).status == "below_stop"
 
 
 def test_candidate_without_plan_keeps_price_but_no_status():

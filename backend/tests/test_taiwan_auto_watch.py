@@ -28,7 +28,7 @@ def candidate(symbol="2330.TWSE", semantics="pullback_limit", **updates):
     levels = PlanLevels(
         rule_version="v1", entry_semantics=semantics,
         entry_zone_low=1020, entry_zone_high=1050, breakout_trigger=1060,
-        stop_price=985, evidence_as_of="2026-08-28", plan_identity="fixed-plan",
+        stop_price=985, evidence_as_of="2026-08-28", evidence_close=1050, plan_identity="fixed-plan",
     ).model_copy(update=updates)
     return BeginnerCandidate(
         symbol=symbol, name="台積電", selection_state="wait_pullback",
@@ -37,7 +37,7 @@ def candidate(symbol="2330.TWSE", semantics="pullback_limit", **updates):
     )
 
 
-def quote(price=1038, **meta_updates):
+def quote(price=1038, prev_close=1050, **meta_updates):
     now = datetime(2026, 8, 31, 10, tzinfo=TAIPEI_TZ)
     meta = replace(SourceMeta(
         source="twse:mis", source_url="https://mis.twse.com.tw", fetched_at=now.isoformat(),
@@ -46,7 +46,7 @@ def quote(price=1038, **meta_updates):
     ), **meta_updates)
     return TaiwanRealtimeQuote(
         symbol="2330.TWSE", name="台積電", exchange="TWSE", last_price=price,
-        prev_close=1050, quote_time=now, market_status="open", source_meta=meta,
+        prev_close=prev_close, quote_time=now, market_status="open", source_meta=meta,
         open=None, high=None, low=None, change=None, change_pct=None,
         volume=None, amount=None, trade_date=now.date(),
     )
@@ -189,6 +189,13 @@ def test_beginner_message_and_once_per_session_survives_resync_restart(engine, m
                         lambda **_kwargs: date(2026, 8, 31))
     restarted.sync_plan_rules([candidate(evidence_as_of="2026-08-31")])
     assert len(restarted.evaluate_all(force_quotes={"2330.TWSE": quote()}, now_mono=30001)) == 1
+
+
+def test_ex_dividend_gap_is_not_reported_as_a_broken_stop(engine):
+    engine.sync_plan_rules([candidate()])
+    # 1050 -> 1010 reference: 984 is above-trend trading on the new basis, not a break of 985.
+    assert engine.evaluate_all(force_quotes={"2330.TWSE": quote(984, prev_close=1010)}) == []
+    assert len(engine.evaluate_all(force_quotes={"2330.TWSE": quote(984)})) == 1
 
 
 def test_plan_rules_still_use_quote_gate(engine):
