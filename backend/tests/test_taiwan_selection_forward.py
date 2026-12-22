@@ -1057,7 +1057,7 @@ def test_screener_withholds_price_indicators_when_an_event_factor_is_unproven(tm
 def test_adjusted_history_never_mixes_in_the_raw_price_of_a_partial_quote(tmp_path, monkeypatch):
     # A session with a close but no open must follow the same basis as its neighbours.
     service, actions = _ex_dividend_screener(tmp_path, monkeypatch)
-    raw = service.daily_store.read_range(["2330.TWSE"], date(2026, 1, 1), date(2026, 8, 7))
+    raw = service.daily_store.read_range(["2330.TWSE"], date(2026, 1, 1), date(2026, 12, 31))
     event, = actions.read_verified_window(raw["date"].min(), raw["date"].max())
     before = raw.filter(pl.col("date") < event.effective_date)["date"].max()
     partial = raw.with_columns(
