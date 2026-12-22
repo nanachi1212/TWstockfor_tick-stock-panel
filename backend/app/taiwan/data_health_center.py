@@ -744,7 +744,7 @@ class DataHealthService:
         }
 
     def _quant(self) -> dict[str, Any]:
-        from app.taiwan.quant.live_contract import LiveModel
+        from app.taiwan.quant.live_contract import PRIMARY_LIVE_MODEL
         from app.taiwan.quant.live_store import LiveLedger
 
         ledger = LiveLedger(evidence=session_evidence())
@@ -766,7 +766,7 @@ class DataHealthService:
                 else REASONS["session_unavailable"],
                 "last_attempt": timestamp(op.get("recorded_at")),
             }
-        run = ledger.read_run(LiveModel().key, session)
+        run = ledger.read_run(PRIMARY_LIVE_MODEL.key, session)
         projection = ledger.operation_projection(op, session)
         valid = bool(run and run.get("audit_status") == "ok" and projection["reason"] == "current")
         reason = (

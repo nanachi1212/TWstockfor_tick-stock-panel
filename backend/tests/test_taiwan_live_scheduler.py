@@ -147,7 +147,7 @@ def test_new_quant_exit_rule_is_seeded_from_latest_audited_snapshot(monkeypatch)
     engine = SimpleNamespace(seed_quant_exit_rule=seeded)
     monkeypatch.setattr(live_runner, "CurrentLiveSource", lambda: source)
     monkeypatch.setattr(live_runner, "LiveLedger", lambda **_kwargs: ledger)
-    monkeypatch.setattr(live_runner, "LiveModel", lambda: SimpleNamespace(key="model"))
+    monkeypatch.setattr(live_runner, "PRIMARY_LIVE_MODEL", SimpleNamespace(key="model"))
 
     rule = SimpleNamespace(rule_id="rule-1")
     assert live_runner.seed_quant_exit_rule_from_latest_snapshot(rule, engine)
@@ -177,7 +177,7 @@ def test_new_quant_exit_rule_is_not_seeded_from_stale_freeze(monkeypatch):
     engine = SimpleNamespace(seed_quant_exit_rule=Mock())
     monkeypatch.setattr(live_runner, "CurrentLiveSource", lambda: source)
     monkeypatch.setattr(live_runner, "LiveLedger", lambda **_kwargs: ledger)
-    monkeypatch.setattr(live_runner, "LiveModel", lambda: SimpleNamespace(key="model"))
+    monkeypatch.setattr(live_runner, "PRIMARY_LIVE_MODEL", SimpleNamespace(key="model"))
 
     rule = SimpleNamespace(rule_id="rule-1")
     assert not live_runner.seed_quant_exit_rule_from_latest_snapshot(rule, engine)

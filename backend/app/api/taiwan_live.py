@@ -3,10 +3,11 @@ import logging
 import threading
 import time
 from datetime import date
+from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, Query
 
-from app.taiwan.quant.live_contract import LiveModel
+from app.taiwan.quant.live_contract import PRIMARY_LIVE_MODEL
 from app.taiwan.quant.live_runner import StoredSessionEvidence
 from app.taiwan.quant.live_store import LiveLedger
 
@@ -43,7 +44,7 @@ def _expected_session() -> str | None:
 @router.get("/models")
 def live_models():
     ledger = LiveLedger()
-    model = LiveModel()
+    model = PRIMARY_LIVE_MODEL
     expected_session = _expected_session()
 
     latest_operation = ledger.latest_operation()
@@ -94,8 +95,9 @@ def live_models():
 
 
 @router.get("/runs")
-def live_runs(limit: int = Query(30, ge=1, le=100)):
-    return {"runs": LiveLedger().list_runs(limit)}
+def live_runs(limit: int = Query(30, ge=1, le=100), model_key: Annotated[str | None, Query(max_length=64)] = None):
+    """Primary-model history; ``model_key`` selects one (comparison) model instead."""
+    return {"runs": LiveLedger().list_runs(limit, model_key=model_key)}
 
 
 @router.get("/runs/{model_key}/{session}")
