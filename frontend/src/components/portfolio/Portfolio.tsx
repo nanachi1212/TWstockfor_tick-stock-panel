@@ -22,6 +22,7 @@ import {
   pendingShareChanges,
   PORTFOLIO_CHANGED,
   readPortfolioLedger,
+  shareChangeCoverageNote,
   shareChangeNote,
   type PortfolioSide,
   type PortfolioTransaction,
@@ -378,6 +379,7 @@ export function PortfolioPanel({ symbol, name, quote: detailQuote, change: detai
   const staleShares = new Set(pendingChanges.filter(({ change }) => change.kind === 'restated' && change.certain)
     .map(({ position }) => position.symbol))
   const hasStaleShares = staleShares.size > 0
+  const shareCoverageNote = shareChangeCoverageNote(shareChanges.data, shareChanges.isError, todayTaipei())
   const allocationWeights = new Map(allocation?.status === 'available'
     ? allocation.positions?.map(position => [position.symbol, position.weight]) : [])
   const showAllocationWeights = !symbol && allocationWeights.size > 0
@@ -506,6 +508,7 @@ export function PortfolioPanel({ symbol, name, quote: detailQuote, change: detai
               })}
             </tbody>
           </table>
+          {shareCoverageNote && <p className="mt-2 text-xs text-muted">{shareCoverageNote}</p>}
           {pendingChanges.length > 0 && <ul role="status" className="mt-2 space-y-1 text-xs text-warning">
             {pendingChanges.map(({ position, change }) => <li key={`${position.symbol}-${change.date}`}>{shareChangeNote(position.name, change, position.shares)}</li>)}
           </ul>}

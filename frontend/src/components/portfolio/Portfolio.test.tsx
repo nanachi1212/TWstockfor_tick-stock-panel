@@ -28,7 +28,7 @@ async function fillTrade({ shares, price }: { shares: string; price: string }) {
 
 beforeEach(() => {
   vi.mocked(api.taiwanQuotes).mockResolvedValue({ quotes: [], count: 0 })
-  vi.mocked(api.taiwanPortfolioShareChanges).mockResolvedValue({ status: 'verified', as_of: '2026-10-14', events: [] })
+  vi.mocked(api.taiwanPortfolioShareChanges).mockResolvedValue({ status: 'verified', covered_from: '2015-01-05', as_of: '2099-12-31', events: [] })
   vi.mocked(api.taiwanSearch).mockResolvedValue({ count: 1, results: [{ code: '2330', symbol: '2330.TWSE', name: '台積電', exchange: 'TWSE', instrument_type: 'stock', is_supported: true }] })
   vi.mocked(api.watchlistBatchAdd).mockResolvedValue({ symbols: [], added: 1 })
   vi.mocked(api.portfolioAutoSyncGet).mockResolvedValue({ path: null, name: null, modified: null })
@@ -378,8 +378,8 @@ describe('Portfolio UI', () => {
       symbol: '0050.TWSE', name: '元大台灣50', last_price: 50, prev_close: 49, change: 1,
       change_pct: 2.04, source_meta: { is_stale: false },
     } as any], count: 1 })
-    vi.mocked(api.taiwanPortfolioShareChanges).mockResolvedValue({ status: 'verified', as_of: '2026-10-14', events: [{
-      symbol: '0050.TWSE', date: '2025-06-18', kind: 'restated', event_type: 'par_change', price_factor: 0.25, bonus_ratio: null,
+    vi.mocked(api.taiwanPortfolioShareChanges).mockResolvedValue({ status: 'verified', covered_from: '2015-01-05', as_of: '2026-10-14', events: [{
+      symbol: '0050.TWSE', date: '2025-06-18', kind: 'restated', event_type: 'par_change', verified: true, bonus_ratio: null,
     }] })
     renderPortfolio()
 

@@ -8,6 +8,7 @@ import {
   registeredHoldingsSummary,
   type PortfolioTransaction,
   pendingShareChanges,
+  shareChangeCoverageNote,
   shareChangeNote,
 } from './portfolio'
 
@@ -303,7 +304,7 @@ describe('share changes the ledger has not recorded', () => {
   const buy = (date: string, createdAt = `${date}T02:00:00.000Z`) => ({
     id: date, symbol: '0050.TWSE', name: '元大台灣50', side: 'buy' as const, shares: 1000, price: 180, fee: 0, date, createdAt,
   })
-  const split = { symbol: '0050.TWSE', date: '2025-06-18', kind: 'restated' as const, event_type: 'par_change', price_factor: 0.25, bonus_ratio: null }
+  const split = { symbol: '0050.TWSE', date: '2025-06-18', kind: 'restated' as const, event_type: 'par_change', verified: true, bonus_ratio: null }
 
   it('flags only holdings bought before the official event', () => {
     expect(pendingShareChanges([buy('2025-05-02')], '0050.TWSE', [split])).toEqual([{ ...split, certain: true }])
@@ -322,8 +323,22 @@ describe('share changes the ledger has not recorded', () => {
     expect(shareChangeNote('元大台灣50', change, 4000)).toContain('請確認登錄的股數')
   })
 
+  it('never treats an unsettled official observation as a known split', () => {
+    const [change] = pendingShareChanges([buy('2025-05-02')], '0050.TWSE', [{ ...split, verified: false }])
+    expect(change.certain).toBe(false)
+    expect(shareChangeNote('甲', change, 1000)).toContain('尚未確認')
+  })
+
+  it('says which part of the holding period was not checked', () => {
+    const checked = { status: 'verified' as const, covered_from: '2025-07-01', as_of: '2025-08-01', events: [] }
+    expect(shareChangeCoverageNote(checked, false, '2025-08-01')).toBeNull()
+    expect(shareChangeCoverageNote(checked, false, '2025-08-04')).toContain('已檢查至 2025-08-01')
+    expect(shareChangeCoverageNote({ ...checked, status: 'partial' }, false, '2025-08-01')).toContain('2025-07-01 至 2025-08-01')
+    expect(shareChangeCoverageNote(undefined, true, '2025-08-01')).toContain('無法確認')
+  })
+
   it('states the bonus shares the ledger leaves out', () => {
-    const bonus = { symbol: '0050.TWSE', date: '2025-08-01', kind: 'bonus' as const, event_type: 'ex_right', price_factor: 0.95, bonus_ratio: 0.05 }
+    const bonus = { symbol: '0050.TWSE', date: '2025-08-01', kind: 'bonus' as const, event_type: 'ex_right', verified: true, bonus_ratio: 0.05 }
     const [change] = pendingShareChanges([buy('2025-07-02')], '0050.TWSE', [bonus])
     expect(shareChangeNote('甲', change, 1000)).toContain('約 50 股')
   })

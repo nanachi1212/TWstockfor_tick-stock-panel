@@ -178,12 +178,21 @@ export interface HoldingShareChange {
   date: string
   kind: 'restated' | 'bonus'
   event_type: string
-  price_factor: number | null
+  /** false：官方來源尚未能確認這筆事件。 */
+  verified: boolean
   bonus_ratio: number | null
 }
 
+export interface HoldingShareChanges {
+  /** partial：公司行動資料的起點晚於買進日。 */
+  status: 'verified' | 'partial' | 'unavailable'
+  covered_from: string | null
+  as_of: string | null
+  events: HoldingShareChange[]
+}
+
 export interface PendingShareChange extends HoldingShareChange {
-  /** 成交紀錄在變動之前就已登錄，股數必定還是舊的；之後才補登的可能已是新股數。 */
+  /** 已確認的事件，而且成交紀錄在變動之前就已登錄：股數必定還是舊的。之後才補登的可能已是新股數。 */
   certain: boolean
 }
 
@@ -214,11 +223,12 @@ export function pendingShareChanges(
   return changes.filter(change => change.symbol === symbol && held.some(item => item.date < change.date))
     .map(change => ({
       ...change,
-      certain: held.some(item => item.date < change.date && item.createdAt.slice(0, 10) < change.date),
+      certain: change.verified && held.some(item => item.date < change.date && item.createdAt.slice(0, 10) < change.date),
     }))
 }
 
 export function shareChangeNote(name: string, change: PendingShareChange, heldShares: number): string {
+  if (!change.verified) return `${name} ${change.date} 有一筆股數變動，官方資料尚未確認，請核對股數與均價。`
   if (change.kind === 'bonus') {
     const bonus = change.bonus_ratio == null ? 0 : Math.floor(heldShares * change.bonus_ratio)
     return `${name} ${change.date} 配股${bonus > 0 ? `約 ${bonus.toLocaleString()} 股` : ''}，成交紀錄未包含，實際市值會較高。`
@@ -227,6 +237,14 @@ export function shareChangeNote(name: string, change: PendingShareChange, heldSh
   return change.certain
     ? `${name} ${change.date} ${label}後，成交紀錄仍是舊股數，市值與損益暫不顯示。請重新匯入券商庫存，或改記換算後的股數與均價（成交日期填 ${change.date} 或之後）。`
     : `${name} ${change.date} 曾${label}，請確認登錄的股數與均價已是換算後的數字。`
+}
+
+/** 股數變動檢查沒有涵蓋到的部分；完整涵蓋到今天時為 null。 */
+export function shareChangeCoverageNote(changes: HoldingShareChanges | undefined, failed: boolean, today: string): string | null {
+  if (failed || changes?.status === 'unavailable') return '目前無法確認持有期間是否有分割、減資或配股。'
+  if (!changes?.as_of) return null
+  if (changes.status === 'partial') return `分割、減資與配股只檢查了 ${changes.covered_from} 至 ${changes.as_of}，更早的變動請自行核對。`
+  return changes.as_of < today ? `分割、減資與配股已檢查至 ${changes.as_of}。` : null
 }
 
 function validIsoDate(value: string): boolean {
