@@ -379,6 +379,33 @@ def test_taiex_monthly_fallback_reads_exact_target_and_records_its_source():
     assert calls == [] and store.read().to_dicts() == rows
 
 
+def test_taiex_closes_reads_only_months_with_a_missing_session():
+    from app.taiwan.benchmark_store import TaiwanBenchmarkStore
+
+    def report(month, rows):
+        return {"stat": "OK", "date": f"2026{month}01", "title": f"115年{month}月 發行量加權股價指數歷史資料",
+                "fields": ["日期", "開盤指數", "最高指數", "最低指數", "收盤指數"],
+                "data": [[f"115/{month}/{day}", "100", "110", "90", str(close)] for day, close in rows]}
+
+    responses = {"20261001": report("10", [("29", 101), ("30", 102)]), "20261101": report("11", [("02", 103)])}
+    calls = []
+
+    def fetch(url):
+        calls.append(url.split("date=")[1][:8])
+        if calls[-1] not in responses:
+            raise TimeoutError
+        return responses[calls[-1]]
+
+    store = TaiwanBenchmarkStore()
+    days = [date(2026, 9, 30), date(2026, 10, 29), date(2026, 10, 30), date(2026, 11, 2)]
+    rows = store.taiex_closes(days, fetch)
+    # September timed out: its session stays absent, the other months are still stored.
+    assert calls == ["20260901", "20261001", "20261101"]
+    assert rows["date"].to_list() == days[1:] and rows["close"].to_list() == [101.0, 102.0, 103.0]
+    calls.clear()
+    assert store.taiex_closes(days[1:], fetch).equals(rows) and calls == []
+
+
 @pytest.mark.parametrize("invalid", ["date", "title", "columns", "low", "close", "duplicate"])
 def test_taiex_monthly_does_not_publish_wrong_or_invalid_report(invalid):
     from app.taiwan.benchmark_store import TaiwanBenchmarkStore

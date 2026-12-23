@@ -3,13 +3,14 @@ from __future__ import annotations
 
 import logging
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 from typing import Any
 
 import polars as pl
 
+from app.taiwan.benchmark_store import TaiwanBenchmarkStore
 from app.taiwan.corporate_actions import CorporateActionEvent, CorporateActionStore
 from app.taiwan.daily_store import TaiwanDailyStore
 from app.taiwan.monthly_revenue_evidence import (
@@ -42,7 +43,11 @@ from app.taiwan.quant.live_contract import (
 from app.taiwan.quant.live_store import LiveConflictError, LiveLedger, LiveRunBusyError
 from app.taiwan.quant.live_universe import current_verified_universe
 from app.taiwan.quant.panel import build_factor_panel
-from app.taiwan.quant.regime import classify_market_regime, market_breadth_above_ma
+from app.taiwan.quant.regime import (
+    RegimeThresholds,
+    classify_market_regime,
+    market_breadth_above_ma,
+)
 from app.taiwan.quant.revenue_momentum import build_revenue_factors
 from app.taiwan.quant.trend_quality import build_trend_quality_panel
 from app.taiwan.quant_eligibility import apply_policy_filters
@@ -68,6 +73,8 @@ class LiveInputs:
     action_coverage: dict[str, Any]
     session_evidence: tuple[TradingDayEvidence, ...]
     revenue: RevenueHistory | None = None
+    #: TAIEX closes of the latest sessions; context only, never part of the ranking.
+    index: pl.DataFrame | None = None
 
 
 def _official_calendar(today: date, days: int = LiveModel.history_days) -> TaiwanTradingCalendar:
@@ -117,6 +124,52 @@ def _history_evidence(
             evidence.append(fact)
             cursor += timedelta(days=1)
     return evidence, conflicts
+
+
+def _regime_sessions(evidence: Iterable[TradingDayEvidence], session: date) -> list[date]:
+    """The latest TWSE sessions the index trend needs, oldest first."""
+    days = sorted(e.date for e in evidence
+                  if e.exchange == "TWSE" and e.status == "trading" and e.date <= session)
+    return days[-RegimeThresholds().min_sessions:]
+
+
+def _market_index(evidence: Iterable[TradingDayEvidence], session: date) -> pl.DataFrame | None:
+    """Index closes for the regime context. A failure here must never cost the day's list."""
+    try:
+        return TaiwanBenchmarkStore().taiex_closes(_regime_sessions(evidence, session))
+    except Exception:
+        logger.exception("TAIEX history could not be read; the market regime stays partial")
+        return None
+
+
+def _market_regime(inputs: LiveInputs, breadth: float | None) -> dict[str, Any]:
+    """Frozen market context: verified only with an unbroken index window and breadth.
+
+    The index carries no turnover, so that component always abstains. A window with a missing
+    session is not shortened: the index components then stay data_insufficient.
+    """
+    sessions = _regime_sessions(inputs.session_evidence, inputs.session)
+    index = inputs.index
+    complete = (index is not None and len(sessions) == RegimeThresholds().min_sessions
+                and sessions[-1] == inputs.session and index["date"].to_list() == sessions)
+    if complete:
+        history, source = index.select("date", "close"), "twse:MI_5MINS_HIST"
+    else:
+        history = pl.DataFrame({"date": [inputs.session], "close": [None]},
+                               schema={"date": pl.Date, "close": pl.Float64})
+        source = "index_history_unavailable"
+    regime = classify_market_regime(
+        history, as_of=inputs.session, breadth_above_ma20=breadth, source=source).describe()
+    if complete:
+        regime["index_history"] = {"symbol": "TAIEX", "start": sessions[0], "end": sessions[-1],
+                                   "closes_hash": canonical_hash(history.to_dicts())}
+    if complete and breadth is not None:
+        regime["status"] = "verified"
+    elif complete or breadth is not None:
+        regime["status"] = "partial"
+    else:
+        regime.update(regime=None, status="data_insufficient")
+    return regime
 
 
 class StoredSessionEvidence:
@@ -199,8 +252,9 @@ class CurrentLiveSource:
         if conflicts:
             raise ValueError("conflicting_feature_session_evidence")
         events, coverage = self.actions(start, session)
+        index = _market_index(evidence, session)
         return LiveInputs(session, self.clock(), master.to_dataframe(), observed, history,
-                          events, coverage, tuple(evidence))
+                          events, coverage, tuple(evidence), index=index)
 
     def actions(self, start: date, end: date):
         if (start, end) in self.action_cache:
@@ -403,17 +457,8 @@ def build_live_batch(inputs: LiveInputs, model: LiveModel) -> LiveSignalBatch:
     eligible_set = set(eligible_symbols)
     events = [event for event in inputs.events
               if not isinstance(model, TrendQualityModel) or event.symbol in eligible_set]
-    # Existing regime computes breadth; absent index history remains explicitly
-    # data_insufficient and contributes no fabricated price/turnover observations.
     breadth_rows = usable.join(raw.filter(pl.col("date") == session).select("symbol", "close"), on="symbol")
-    breadth = market_breadth_above_ma(breadth_rows, session)
-    regime = classify_market_regime(
-        pl.DataFrame({"date": [session], "close": [None]}, schema={"date": pl.Date, "close": pl.Float64}),
-        as_of=session, breadth_above_ma20=breadth, source="index_history_unavailable").describe()
-    if breadth is None:
-        regime.update(regime=None, status="data_insufficient")
-    else:
-        regime["status"] = "partial"
+    regime = _market_regime(inputs, market_breadth_above_ma(breadth_rows, session))
     snapshot = {
         "contract": LIVE_CONTRACT, "signal_session": session, "data_cutoff": inputs.cutoff,
         "model": model.describe(), "feature_price_anchor": session,
