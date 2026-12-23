@@ -637,6 +637,13 @@ class TestQuantTop10Alerts:
         left = restarted.evaluate_quant_top10([], "2026-09-26")
         assert [event["type"] for event in left] == ["quant_top10_exit"]
         assert restarted.evaluate_quant_top10([], "2026-09-26") == []
+
+        # Another ranking method re-baselines exits instead of reporting every former pick.
+        restarted.evaluate_quant_top10(top10, "2026-09-27", model_key="momentum")
+        assert restarted.evaluate_quant_top10([], "2026-09-28", model_key="revenue") == []
+        restarted.evaluate_quant_top10(top10, "2026-09-29", model_key="revenue")
+        left = restarted.evaluate_quant_top10([], "2026-09-30", model_key="revenue")
+        assert [event["type"] for event in left] == ["quant_top10_exit"]
         reentered = restarted.evaluate_quant_top10(top10, "2026-09-27")
         assert [event["type"] for event in reentered] == ["quant_top10_enter"]
 

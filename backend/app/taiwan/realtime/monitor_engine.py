@@ -407,8 +407,13 @@ class TaiwanMonitorEngine:
     def evaluate_quant_top10(
         self, signals: list[dict], session: str, *, available: bool = True,
         persist_events: Callable[[list[dict]], list[str] | None] | None = None,
+        model_key: str | None = None,
     ) -> list[dict]:
-        """Evaluate symbol-specific Top 10 entry/exit rules from a verified live run."""
+        """Evaluate symbol-specific Top 10 entry/exit rules from a verified live run.
+
+        The first run of another model only re-baselines exit rules: a different
+        ranking method is not a deterioration of the stock.
+        """
         if not available:
             return []
         ranked = {
@@ -435,6 +440,15 @@ class TaiwanMonitorEngine:
             changed_keys: set[str] = set()
             changed = False
             events_persisted = False
+            model_marker = f"quant-model:{model_key}"
+            model_changed = model_key is not None and model_marker not in self._trigger_states
+            if model_changed:
+                stale = [key for key in self._trigger_states if key.startswith("quant-model:")]
+                for key in stale:
+                    del self._trigger_states[key]
+                self._trigger_states[model_marker] = True
+                changed = True
+                changed_keys.update((*stale, model_marker))
             for rule in rules:
                 key = f"quant:{rule.rule_id}:{rule.symbol}"
                 previous = self._trigger_states.get(key)
@@ -443,7 +457,7 @@ class TaiwanMonitorEngine:
                 is_entry = rule.rule_type == TaiwanRuleType.QUANT_TOP10_ENTER
                 should_fire = (
                     current and (previous is False or previous is None)
-                    if is_entry else previous is True and not current
+                    if is_entry else previous is True and not current and not model_changed
                 )
                 if previous != current:
                     self._trigger_states[key] = current

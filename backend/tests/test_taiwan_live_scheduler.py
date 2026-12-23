@@ -105,7 +105,7 @@ def test_live_quant_alerts_use_only_audited_frozen_snapshot(monkeypatch, taiwan_
     append = Mock()
     append.return_value = [events[0]["alert_id"]]
 
-    def evaluate(_signals, _session, *, persist_events):
+    def evaluate(_signals, _session, *, persist_events, model_key):
         persisted_ids = persist_events(events)
         return [event for event in events if event["alert_id"] in persisted_ids]
 
@@ -123,6 +123,7 @@ def test_live_quant_alerts_use_only_audited_frozen_snapshot(monkeypatch, taiwan_
     engine.evaluate_quant_top10.assert_called_once()
     assert engine.evaluate_quant_top10.call_args.args == ([{"symbol": "2330.TWSE", "rank": 1}], "2026-09-24")
     assert callable(engine.evaluate_quant_top10.call_args.kwargs["persist_events"])
+    assert engine.evaluate_quant_top10.call_args.kwargs["model_key"] == live_runner.PRIMARY_LIVE_MODEL.key
     append.assert_called_once_with(taiwan_data_env["data_dir"], events)
     push.assert_called_once_with(events)
 
