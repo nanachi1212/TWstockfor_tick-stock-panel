@@ -36,6 +36,7 @@ async def test_2300_and_cold_start_only_repair_the_missing_taiex(taiwan_data_env
     monkeypatch.setattr(selection_review_service, "get_selection_review_service", lambda: SimpleNamespace(
         read_snapshots=lambda: [SimpleNamespace(record_type="forward_batch", strategy_id=s, source_data_date=str(target))
                                 for s in STRATEGY_IDS]))
+    monkeypatch.setattr("app.taiwan.quant.live_runner.live_list_missing", lambda session: False)
     calls = []
 
     def store_day(store, day):
@@ -167,7 +168,8 @@ async def test_registered_1930_recovers_a_failed_1630_without_replaying_external
     monkeypatch.setattr("app.taiwan.universe.refresh_security_master", Mock())
     monkeypatch.setattr(daily_pipeline, "notify_daily_data_updated", Mock())
     monkeypatch.setattr("app.taiwan.chip_ranking_tracking.freeze_latest_ranking", Mock())
-    selection, explain, digest = Mock(), Mock(), Mock()
+    selection, explain, digest, quant = Mock(), Mock(), Mock(), Mock()
+    monkeypatch.setattr("app.taiwan.quant.live_runner.run_live_after_refresh", quant)
     monkeypatch.setattr("app.taiwan.selection_review_service.lock_daily_forward_batches", selection)
     monkeypatch.setattr("app.taiwan.auto_ai_explain.run_auto_explain", explain)
     monkeypatch.setattr("app.taiwan.push_digest.run", digest)
@@ -184,6 +186,7 @@ async def test_registered_1930_recovers_a_failed_1630_without_replaying_external
         assert recovery.trigger.get_next_fire_time(None, clock[0]) == clock[0]
         assert recovery.func(**recovery.kwargs) == "ran"
         selection.assert_called_once_with(only_missing_for=day)
+        quant.assert_called_once()  # The failed 16:30 never built this session's list.
         assert recovery.func(**recovery.kwargs) == "current"
         assert refresh.call_count == 2
         explain.assert_not_called()

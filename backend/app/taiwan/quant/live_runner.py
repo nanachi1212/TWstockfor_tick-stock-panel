@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
@@ -483,6 +484,21 @@ def run_current_live(*, source=None, ledger: LiveLedger | None = None,
     if record:
         ledger.record_operation(result)
     return result
+
+
+def live_list_missing(session: str) -> bool:
+    """Whether a configured model still has no list for this session (blocked or never run).
+
+    Later sessions cannot rebuild it, so the after-close retries ask this until it exists.
+    An unreadable ledger answers no: it must not stop the market-data catch-up asking.
+    """
+    try:
+        ledger = LiveLedger()
+        return not all(ledger.has_run(model.key, session)
+                       for model in (PRIMARY_LIVE_MODEL, *SHADOW_LIVE_MODELS))
+    except (OSError, sqlite3.Error):
+        logger.exception("Live Quant ledger unreadable; cannot tell whether %s needs a retry", session)
+        return False
 
 
 def run_live_after_refresh(result, *, app_state=None) -> dict[str, Any]:
