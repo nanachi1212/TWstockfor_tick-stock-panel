@@ -264,7 +264,7 @@ describe('Dashboard — Market Clarity (Phase 8C-B)', () => {
     renderDashboard()
 
     expect(await screen.findByText('市場概況')).toBeInTheDocument()
-    // 600 advance / (600+300+50) = 66.7% >= 55% -> 偏強
+    // 600 / (600+300) = 66.7% >= 60% -> 偏強
     expect(await screen.findByText('偏強')).toBeInTheDocument()
     expect(screen.getByText('600')).toBeInTheDocument()
     expect(screen.getByText('300')).toBeInTheDocument()
@@ -606,8 +606,19 @@ describe('Dashboard — Market data honesty (DAILY_USE_CORE_UX_FIXES P1-1)', () 
     expect(screen.getByText(/只計股票，不含 ETF。/)).toBeInTheDocument()
   })
 
+  it('words market strength by the same rule as the stock picks on this page', async () => {
+    // 2026-12-22: 836 / (836 + 918) = 47.7%, which the picks call 中性.
+    const stats = { supported_count: 2001, snapshot_row_count: 2001, traded_count: 2001, advance_count: 836, decline_count: 918, flat_count: 190, uncompared_count: 57, upper_limit_count: 49, lower_limit_count: 5, turnover: 1 }
+    vi.mocked(api.taiwanAbnormalDiagnostics).mockResolvedValue(buildDiagnostics([], 'current', buildMarketIntelligence({
+      market_totals: stats, by_instrument: { stock: stats, etf: {} },
+    })) as any)
+    renderDashboard()
+    expect(await screen.findByText('漲跌家數接近（836 漲、918 跌），市場廣度中性。')).toBeInTheDocument()
+    expect(screen.queryByText('偏弱')).not.toBeInTheDocument()
+  })
+
   it('D. strength label (偏強/偏弱/中性) is suppressed while data is incomplete, even if the ratio would otherwise qualify', async () => {
-    // advance 600 / (600+300+50) ≈ 66.7% -> 若資料完整會判為偏強, 但這裡
+    // advance 600 / (600+300) ≈ 66.7% -> 若資料完整會判為偏強, 但這裡
     // overall_status = partial, 不應顯示任何 deterministic 強弱結論。
     vi.mocked(api.taiwanAbnormalDiagnostics).mockResolvedValue(buildDiagnostics([], 'current', buildMarketIntelligence({
       data_quality: { target_trade_date: '2026-09-09', previous_trade_date: '2026-09-03', overall_status: 'partial', universe_supported_symbols: 2375, daily_snapshot_symbols: 950, missing_symbols_count: 1425 },

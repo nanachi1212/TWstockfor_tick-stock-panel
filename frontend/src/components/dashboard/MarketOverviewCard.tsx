@@ -19,11 +19,11 @@ export function MiniMetric({ label, value, cls = 'text-foreground' }: { label: s
 // 與 TaiwanScreener 同一份 API、同一 query key, 不新增 backend 邏輯/計算。
 
 export function taiwanStrengthLabel(advanceRatio: number | null): '偏強' | '中性' | '偏弱' | null {
-  // 門檻僅由既有 advance/decline/flat 家數計算, 非新研究結論: ≥55% 偏強,
-  // ≤45% 偏弱, 其餘中性 —— 對稱、可重現的既有數值判讀。
+  // 與後端 beginner_selection.summarize_market 同一規則 (漲 ÷ (漲 + 跌), 60%／40%):
+  // 同一頁的「今日選股」也寫市場強弱, 兩邊必須一致。
   if (advanceRatio == null) return null
-  if (advanceRatio >= 0.55) return '偏強'
-  if (advanceRatio <= 0.45) return '偏弱'
+  if (advanceRatio >= 0.6) return '偏強'
+  if (advanceRatio <= 0.4) return '偏弱'
   return '中性'
 }
 
@@ -48,9 +48,9 @@ export function MarketOverviewCard({ snapshot, loading, error, marketDailyStatus
   const totals = intel.data?.market_totals
   const breadth = intel.data?.by_instrument.stock
   const limitsMissing = intel.data?.data_quality.price_limit_unavailable_count
-  // 分母為 0 (全市場無漲跌平資料, 例如尚未下載當日資料) 時不可判讀強弱, ratio
+  // 分母為 0 (全市場無漲跌資料, 例如尚未下載當日資料) 時不可判讀強弱, ratio
   // 保持 null —— 避免把「無資料」誤判成「偏弱」而顯示假結論。
-  const countedTotal = breadth ? breadth.advance_count + breadth.decline_count + breadth.flat_count : 0
+  const countedTotal = breadth ? breadth.advance_count + breadth.decline_count : 0
   const advanceRatio = breadth && countedTotal > 0 ? breadth.advance_count / countedTotal : null
   // DAILY_USE_CORE_UX_FIXES (P1-1): 與 TaiwanScreener 同一份 data_quality 欄位
   // (overall_status !== 'complete' 時下方漲/平/跌/成交額可能全部是 0、也可能
