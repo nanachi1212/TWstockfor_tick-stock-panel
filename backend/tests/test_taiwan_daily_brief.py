@@ -30,6 +30,11 @@ from app.taiwan.daily_brief_service import TaiwanDailyBriefService
 from app.taiwan.daily_store import TaiwanDailyStore
 
 
+def _market(**counts) -> dict:
+    stats = SimpleNamespace(**counts)
+    return {"market_totals": stats, "by_instrument": SimpleNamespace(stock=stats)}
+
+
 @pytest.fixture
 def mock_daily_brief_service(tmp_path: Path, monkeypatch) -> TaiwanDailyBriefService:
     # This suite verifies collation, not FinMind futures/options transport.
@@ -74,7 +79,7 @@ def test_daily_brief_converts_benchmark_fraction_to_percentage_points(
             dealer_net=None,
             total_net=None,
         ),
-        market_totals=SimpleNamespace(
+        **_market(
             advance_count=0,
             decline_count=0,
             flat_count=0,
@@ -248,7 +253,7 @@ def test_portfolio_returns_use_report_date_close_and_risk_date(mock_daily_brief_
     market_snapshot = SimpleNamespace(
         indexes=None,
         institutional=None,
-        market_totals=SimpleNamespace(
+        **_market(
             advance_count=0, decline_count=0, flat_count=0,
             upper_limit_count=0, lower_limit_count=0, turnover=0.0,
         ),
@@ -296,7 +301,7 @@ def test_taiex_from_an_older_session_is_dated_and_marked_stale(mock_daily_brief_
     snapshot = SimpleNamespace(
         indexes=SimpleNamespace(taiex=SimpleNamespace(close=49313.44, change=-492.93, change_pct=-0.0099, trade_date="2026-08-01")),
         institutional=None,
-        market_totals=SimpleNamespace(advance_count=1109, decline_count=1012, flat_count=170,
+        **_market(advance_count=1109, decline_count=1012, flat_count=170,
                                       upper_limit_count=0, lower_limit_count=0, turnover=0.0),
     )
     with patch("app.taiwan.daily_brief_service.TaiwanMarketIntelligenceService.get_snapshot", return_value=snapshot):
@@ -318,7 +323,7 @@ def test_market_institutional_totals_carry_unit_scope_and_date(mock_daily_brief_
         indexes=SimpleNamespace(taiex=SimpleNamespace(close=1.0, change=0.0, change_pct=0.0, trade_date="2026-08-03")),
         institutional=SimpleNamespace(foreign_net=207_000_000.0, investment_trust_net=50_410_000.0, dealer_net=-626_000_000.0,
                                       total_net=-368_590_000.0, trade_date="2026-07-31", row_count=1800),
-        market_totals=SimpleNamespace(advance_count=1, decline_count=1, flat_count=0,
+        **_market(advance_count=1, decline_count=1, flat_count=0,
                                       upper_limit_count=0, lower_limit_count=0, turnover=0.0),
     )
     with patch("app.taiwan.daily_brief_service.TaiwanMarketIntelligenceService.get_snapshot", return_value=snapshot):

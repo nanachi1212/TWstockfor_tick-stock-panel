@@ -479,12 +479,17 @@ class TaiwanMarketIntelligenceService:
             tpex_breadth = self._calc_breadth(tpex_df)
             tpex_breadth.supported_count = len(universe_df.filter(pl.col("exchange") == "TPEX"))
 
-            stock_df = joined.filter(pl.col("instrument_type") == "stock")
-            etf_df = joined.filter(pl.col("instrument_type") == "etf")
+            # Only stocks and ETFs reach this point.  A past session may lack dated type evidence,
+            # but exchange codes still separate the two: every ETF code starts with 00.
+            is_etf = pl.col("instrument_type").fill_null(
+                pl.when(pl.col("symbol").str.starts_with("00")).then(pl.lit("etf")).otherwise(pl.lit("stock"))
+            ) == "etf"
+            stock_df = joined.filter(~is_etf)
+            etf_df = joined.filter(is_etf)
             stock_breadth = self._calc_breadth(stock_df)
-            stock_breadth.supported_count = len(universe_df.filter(pl.col("instrument_type") == "stock"))
+            stock_breadth.supported_count = len(universe_df.filter(~is_etf))
             etf_breadth = self._calc_breadth(etf_df)
-            etf_breadth.supported_count = len(universe_df.filter(pl.col("instrument_type") == "etf"))
+            etf_breadth.supported_count = len(universe_df.filter(is_etf))
 
         else:
             totals = MarketBreadthStats(supported_count=supported_count)

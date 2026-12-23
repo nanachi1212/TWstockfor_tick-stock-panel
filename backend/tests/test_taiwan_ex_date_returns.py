@@ -70,7 +70,7 @@ def services(ex: date, *events):
               "action_store": actions(*events)}
     industry = TaiwanIndustryIntelligenceService(**shared)
     market = MagicMock()
-    market.get_snapshot.return_value.market_totals = SimpleNamespace(
+    market.get_snapshot.return_value.market_totals = market.get_snapshot.return_value.by_instrument.stock = SimpleNamespace(
         advance_count=1, decline_count=1, flat_count=0, turnover=1.0)
     market.get_snapshot.return_value.trade_date = str(TARGET)
     market.get_snapshot.return_value.data_quality.overall_status = "complete"

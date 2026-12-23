@@ -283,9 +283,9 @@ class TaiwanAbnormalDiagnosticsService:
         ind_snap = self.industry_intel_svc.get_snapshot(target)
         ind_metrics_map: dict[str, Any] = {im.industry: im for im in ind_snap.industries}
 
-        tot_adv = market_snap.market_totals.advance_count
-        tot_dec = market_snap.market_totals.decline_count
-        tot_flt = market_snap.market_totals.flat_count
+        tot_adv = market_snap.by_instrument.stock.advance_count
+        tot_dec = market_snap.by_instrument.stock.decline_count
+        tot_flt = market_snap.by_instrument.stock.flat_count
         tot_compared = tot_adv + tot_dec + tot_flt
         adv_ratio = round(tot_adv / tot_compared, 4) if tot_compared > 0 else None
 

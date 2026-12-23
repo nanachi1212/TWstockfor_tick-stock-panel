@@ -653,3 +653,42 @@ def test_tpex_next_day_limits_apply_only_to_the_adjacent_session(taiwan_data_env
         assert totals["official_compared_count"] == totals["snapshot_row_count"] == 2
         assert totals["upper_limit_count"] == totals["lower_limit_count"] == expected
         assert result.json()["data_quality"]["price_limit_unavailable_count"] == missing
+
+
+@pytest.mark.parametrize("typed", [True, False])
+def test_stock_breadth_excludes_etfs_with_or_without_dated_type_evidence(tmp_path, monkeypatch, typed):
+    """Rising bond ETFs must not turn a falling stock market neutral."""
+    from app.taiwan.beginner_selection import BeginnerSelectionService
+    from app.taiwan.daily_store import TaiwanDailyStore
+
+    previous, day = date(2026, 11, 16), date(2026, 11, 17)
+    monkeypatch.setattr("app.taiwan.market_intelligence.resolve_target_latest_trading_date",
+                        lambda _: day if typed else date(2026, 11, 26))
+    closes = {"2330.TWSE": 90.0, "2317.TWSE": 90.0, "1101.TWSE": 110.0,
+              "00679B.TPEX": 110.0, "00687B.TPEX": 110.0, "006208.TWSE": 110.0}
+    daily = TaiwanDailyStore(tmp_path / "daily")
+    for d, prices in ((previous, dict.fromkeys(closes, 100.0)), (day, closes)):
+        daily.write_batch(pl.DataFrame({
+            "symbol": list(prices), "date": [d] * 6, "open": list(prices.values()), "high": list(prices.values()),
+            "low": list(prices.values()), "close": list(prices.values()), "volume": [1.0] * 6,
+            "amount": [100.0] * 6, "quote_ts": [None] * 6,
+        }))
+    master, empty = MagicMock(), MagicMock()
+    master.to_dataframe.return_value = pl.DataFrame({
+        "symbol": list(closes), "exchange": [s.split(".")[1] for s in closes],
+        "instrument_type": ["etf" if s.startswith("00") else "stock" for s in closes],
+        "listing_status": ["active"] * 6,
+    })
+    master.get_instrument.return_value = None
+    empty.available_dates.return_value = []
+    empty.read_range.return_value = pl.DataFrame()
+    service = TaiwanMarketIntelligenceService(daily, empty, empty, security_master=master)
+    snapshot = service.get_snapshot(day)
+    stock, etf = snapshot.by_instrument.stock, snapshot.by_instrument.etf
+    assert (stock.supported_count, stock.advance_count, stock.decline_count) == (3, 1, 2)
+    assert (etf.supported_count, etf.advance_count, etf.decline_count) == (3, 3, 0)
+    assert snapshot.market_totals.advance_count == 4
+
+    monkeypatch.setattr("app.taiwan.market_intelligence.TaiwanMarketIntelligenceService", lambda: service)
+    market = BeginnerSelectionService._market(None, str(day))
+    assert (market.advance_count, market.decline_count, market.state) == (1, 2, "cautious")
