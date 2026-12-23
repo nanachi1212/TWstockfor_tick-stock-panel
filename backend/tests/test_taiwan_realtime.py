@@ -512,10 +512,15 @@ class TestRealtimeCachingAndBatch:
 
         official.append({"2330.TWSE": quote("twse:mis", at(10, 46, 35), 2085.0)})
         assert ask().last_price == 2085.0
-        # MIS times out: the delayed price is older, and the kept price says how old it is.
+        # MIS times out: Yahoo cannot be newer yet, so nobody waits for it.
         clock[0] = at(10, 48)
         official.append({})
-        delayed.append({"2330.TWSE": quote("yahoo:chart", at(10, 28), 2070.0)})
+        assert ask().last_price == 2085.0  # An unwanted Yahoo request would pop an empty list.
+        assert svc.provider_requests == 2
+        # Later Yahoo is asked, is still older, and the kept price says how old it is.
+        clock[0] = at(11, 5)
+        official.append({})
+        delayed.append({"2330.TWSE": quote("yahoo:chart", at(10, 45), 2070.0)})
         kept = ask()
         assert (kept.last_price, kept.source_meta.source, kept.source_meta.is_stale) == (2085.0, "twse:mis", True)
         # MIS answers from an older snapshot.
