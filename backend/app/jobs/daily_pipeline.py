@@ -118,25 +118,18 @@ def run_taiwan_update(evening: bool = False, *, trigger: str = "scheduled",
             logger.info("Taiwan chip ranking freeze: %s", freeze_latest_ranking())
         except Exception:
             logger.exception("Taiwan chip ranking freeze failed")
-        # Evening catch-up exists for margin (published in the evening); only a
-        # newly fetched daily date gives Quant anything new to freeze.
+        # Evening catch-up exists for margin (published in the evening); Quant runs again only
+        # when this session's list is missing, e.g. the 16:30 attempt lost its connection.
         # Formal selections read daily bars and institutional flow only, so a failed
         # margin fetch must not hold their lock; the rest of the chain still waits for it.
         lock_ready = result.daily.status == "success" and result.institutional.status == "success"
         if evening and (inputs_only or result.daily.dates_fetched == 0):
             if lock_ready:
                 _lock_forward_selections(result, only_missing=True)
+            if result.daily.status == "success":
+                _run_live_quant(result, only_missing=True)
             return result
-        # Quant is downstream and isolated: it must never roll back or
-        # relabel the completed market-data refresh.
-        try:
-            from app.taiwan.quant.live_runner import run_live_after_refresh
-
-            logger.info("Taiwan experimental live quant: %s", run_live_after_refresh(
-                result, app_state=_app_state_ref,
-            ))
-        except Exception:
-            logger.exception("Taiwan live quant failed; market refresh remains complete")
+        _run_live_quant(result)
         if result.overall_status == "success" and result.daily.status == "success":
             try:
                 from app.taiwan.auto_watch import sync_watchlist_plans
@@ -173,6 +166,20 @@ def run_taiwan_update(evening: bool = False, *, trigger: str = "scheduled",
     finally:
         # After the research/ranking/Quant chain, so refetched queries see completed outputs.
         notify_daily_data_updated()
+
+
+def _run_live_quant(result, *, only_missing: bool = False) -> None:
+    """Quant is downstream and isolated: it must never roll back or relabel the completed refresh."""
+    try:
+        from app.taiwan.quant.live_runner import live_list_missing, run_live_after_refresh
+
+        if only_missing and not live_list_missing(result.target_latest_trading_date):
+            return
+        logger.info("Taiwan experimental live quant: %s", run_live_after_refresh(
+            result, app_state=_app_state_ref,
+        ))
+    except Exception:
+        logger.exception("Taiwan live quant failed; market refresh remains complete")
 
 
 def _refresh_missing_taiex(target: date, trigger: str) -> str:

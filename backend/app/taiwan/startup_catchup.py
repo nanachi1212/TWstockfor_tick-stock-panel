@@ -67,6 +67,7 @@ def pending_after_close() -> str | None:
 
     日批次在下一個交易日開盤前都補得回來。週帳本不行: 它記的是週收盤當下的觀察, 隔天才取得的
     風險/營收證據會被 capture_week 以 future_snapshot_date 拒收, 所以只有當天午夜前開機才補得到。
+    每日 Quant 名單也只能在下一個交易日開盤前補: 來源連線中斷而被擋下的那天, 之後不會再有名單。
     下一個交易日已開盤或某策略的證據閘門一直不過時, 這裡仍會回報待補並重跑一輪 (每個行程一次,
     由鎖定流程自己的期限檢查拒絕), 不在這裡重做一份期限判斷。
     """
@@ -74,6 +75,7 @@ def pending_after_close() -> str | None:
 
     from app.taiwan.benchmark_store import latest_benchmark
     from app.taiwan.daily_update import TaiwanDailyUpdateService
+    from app.taiwan.quant.live_runner import live_list_missing
     from app.taiwan.selection_review_service import get_selection_review_service
     from app.taiwan.selection_v2 import STRATEGY_IDS
 
@@ -93,6 +95,8 @@ def pending_after_close() -> str | None:
     index = latest_benchmark("TAIEX", on_or_before=session)
     if not index or index["date"] != session:
         pending.append("taiex")
+    if live_list_missing(target):
+        pending.append("live_quant")
     return f"{'+'.join(pending)}:{target}" if pending else None
 
 
