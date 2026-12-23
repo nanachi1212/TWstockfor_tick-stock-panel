@@ -287,6 +287,12 @@ class LiveLedger:
         return {"status": "frozen", "session": session, "snapshot_hash": digest,
                 "signal_count": len(snapshot["signals"])}
 
+    def has_run(self, key: str, session: str) -> bool:
+        """Existence only: a snapshot is ~20 MB, so callers that need no content skip it."""
+        with self._connect() as db:
+            return db.execute("SELECT 1 FROM runs WHERE model_key=? AND session=?",
+                              (key, session)).fetchone() is not None
+
     def read_run(self, key: str, session: str, *, read_only: bool = False) -> dict[str, Any] | None:
         with self._connect(read_only=read_only) as db:
             row = db.execute("SELECT * FROM runs WHERE model_key=? AND session=?", (key, session)).fetchone()

@@ -354,7 +354,6 @@ class TaiwanMonitorEngine:
             if isinstance(signal, dict)
             and isinstance(signal.get("symbol"), str)
             and isinstance(signal.get("rank"), int)
-            and signal["rank"] <= 10
         }
         key = f"quant:{rule.rule_id}:{rule.symbol}"
         with self._state_lock:
@@ -413,6 +412,9 @@ class TaiwanMonitorEngine:
 
         The first run of another model only re-baselines exit rules: a different
         ranking method is not a deterioration of the stock.
+
+        ``signals`` is the list itself (at most 10 names). Its ranks are market-wide, and the
+        list skips names whose trend is not positive, so a listed name can rank 11th or lower.
         """
         if not available:
             return []
@@ -422,7 +424,6 @@ class TaiwanMonitorEngine:
             if isinstance(signal, dict)
             and isinstance(signal.get("symbol"), str)
             and isinstance(signal.get("rank"), int)
-            and signal["rank"] <= 10
         }
         with self._rules_lock:
             rules = [

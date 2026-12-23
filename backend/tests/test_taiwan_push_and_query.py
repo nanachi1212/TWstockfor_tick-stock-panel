@@ -379,7 +379,10 @@ def test_pending_after_close_names_every_unfinished_step(monkeypatch):
     from app.taiwan.selection_v2 import STRATEGY_IDS
 
     day = "2026-10-08"
-    state = SimpleNamespace(current=False, verified=False, locked=STRATEGY_IDS[1:], index_date=date.fromisoformat(day))
+    state = SimpleNamespace(current=False, verified=False, locked=STRATEGY_IDS[1:],
+                            index_date=date.fromisoformat(day), quant_missing=False)
+    monkeypatch.setattr("app.taiwan.quant.live_runner.live_list_missing",
+                        lambda session: session == day and state.quant_missing)
     def latest(symbol, store=None, on_or_before=None):
         assert symbol == "TAIEX" and on_or_before == date.fromisoformat(day)
         return {"date": state.index_date} if state.index_date else None
@@ -407,6 +410,10 @@ def test_pending_after_close_names_every_unfinished_step(monkeypatch):
     state.verified = True
     state.index_date = date(2026, 10, 7)
     assert startup_catchup.pending_after_close() == f"taiex:{day}"
+    state.quant_missing = True
+    assert startup_catchup.pending_after_close() == f"taiex+live_quant:{day}"
+    state.index_date = date.fromisoformat(day)
+    assert startup_catchup.pending_after_close() == f"live_quant:{day}"
 
 
 @pytest.mark.parametrize("need,reason,pending,expected", [

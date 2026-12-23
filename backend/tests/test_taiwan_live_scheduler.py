@@ -1,3 +1,4 @@
+import sqlite3
 from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -284,6 +285,7 @@ def test_evening_final_inputs_retry_selections_without_rerunning_quant(monkeypat
     monkeypatch.setattr(daily_pipeline, "notify_daily_data_updated", Mock())
     quant, lock = Mock(), Mock()
     monkeypatch.setattr(live_runner, "run_live_after_refresh", quant)
+    monkeypatch.setattr(live_runner, "live_list_missing", lambda session: False)
     monkeypatch.setattr(selection_review_service, "lock_daily_forward_batches", lock)
     daily_pipeline.run_taiwan_update(evening=True)
     lock.assert_not_called()  # Institutional flow for this session is not stored yet.
@@ -293,6 +295,50 @@ def test_evening_final_inputs_retry_selections_without_rerunning_quant(monkeypat
     # Daily and institutional are in; margin is still unpublished and nothing waits for it.
     lock.assert_called_once_with(only_missing_for=day)
     quant.assert_not_called()
+
+
+def test_blocked_live_list_is_retried_until_it_exists(tmp_path, monkeypatch):
+    """2026-11-30: the 16:30 list was blocked by a dropped connection and no later run retried it."""
+    from app.config import settings
+    from app.taiwan import chip_ranking_tracking
+    from app.taiwan.quant.live_store import LiveLedger
+
+    monkeypatch.setattr(settings, "data_dir", tmp_path)
+    day = "2026-11-30"
+    stats = SimpleNamespace(status="success", dates_fetched=0)
+    result = SimpleNamespace(overall_status="success", daily=stats, institutional=stats, margin=stats,
+                             target_latest_trading_date=day, freshness=SimpleNamespace(
+                                 daily_as_of=day, institutional_as_of=day, margin_as_of=day))
+    monkeypatch.setattr(daily_update, "TaiwanDailyUpdateService",
+                        lambda: SimpleNamespace(run_update=lambda **kw: result))
+    monkeypatch.setattr(chip_ranking_tracking, "freeze_latest_ranking", Mock())
+    monkeypatch.setattr(daily_pipeline, "notify_daily_data_updated", Mock())
+    monkeypatch.setattr(selection_review_service, "lock_daily_forward_batches", Mock())
+    attempts = []
+
+    def freeze(model):
+        with LiveLedger()._connect() as db:
+            db.execute("INSERT INTO models VALUES (?,?,?,?)", (model.key, "{}", day, day))
+            db.execute("INSERT INTO runs(model_key,session,digest,snapshot,frozen_at) VALUES (?,?,?,?,?)",
+                       (model.key, day, model.key, "{}", day))
+
+    def cycle(refreshed, *, app_state=None):
+        attempts.append(refreshed.target_latest_trading_date)
+        if len(attempts) == 1:
+            raise ConnectionError("exchange dropped the connection")
+        # The official list comes back first; its comparison model needs one more try.
+        freeze((live_runner.PRIMARY_LIVE_MODEL, *live_runner.SHADOW_LIVE_MODELS)[len(attempts) - 2])
+
+    monkeypatch.setattr(live_runner, "run_live_after_refresh", cycle)
+    for expected in (1, 2, 3, 3):
+        assert daily_pipeline.run_taiwan_update(evening=True, inputs_only=True) is result
+        assert len(attempts) == expected
+    assert not live_runner.live_list_missing(day)
+    assert live_runner.live_list_missing("2026-12-01")
+
+    # A damaged ledger is logged and never stops the market-data catch-up.
+    monkeypatch.setattr(LiveLedger, "has_run", Mock(side_effect=sqlite3.DatabaseError("malformed")))
+    assert not live_runner.live_list_missing(day)
 
 
 def test_subscriber_pops_daily_data_flag_once():

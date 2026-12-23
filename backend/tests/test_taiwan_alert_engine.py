@@ -758,6 +758,19 @@ class TestQuantTop10Alerts:
         assert [event["type"] for event in exit_events] == ["quant_top10_exit"]
         assert engine.evaluate_quant_top10([], "2026-09-26") == []
 
+    def test_listed_name_ranked_below_ten_has_not_left_the_list(self, engine, monkeypatch):
+        """2026-11-27: rank 9 had no positive trend, so the list reached rank 11."""
+        monkeypatch.setattr(engine, "_save_trigger_states_locked", lambda: None)
+        rule = TaiwanMonitorRule(
+            rule_id="quant_exit_rank11", symbol="2330.TWSE",
+            rule_type=TaiwanRuleType.QUANT_TOP10_EXIT, name="離開 Top 10", threshold=0,
+        )
+        engine.add_rule(rule)
+        listed = [{"symbol": "2330.TWSE", "rank": 11, "score": 0.9}]
+        engine.seed_quant_exit_rule(rule, listed)
+        assert engine.evaluate_quant_top10(listed, "2026-11-27") == []
+        assert len(engine.evaluate_quant_top10([], "2026-11-30")) == 1
+
     def test_reenabled_exit_rule_rebaselines_without_stale_exit(self, engine, monkeypatch):
         rule = TaiwanMonitorRule(
             rule_id="exit_reenabled", name="重新啟用 Quant 離開提醒", symbol="2330.TWSE",
