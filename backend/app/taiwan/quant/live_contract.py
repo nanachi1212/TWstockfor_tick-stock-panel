@@ -203,10 +203,10 @@ class TrendRevenueModel(TrendQualityModel):
 
 
 #: The model behind the daily list, scores, alerts and brief.
-PRIMARY_LIVE_MODEL: LiveModel = LiveModel()
-#: Frozen every session next to the primary, for comparison only. The one-shot evaluation did not
-#: meet the preregistered rule for replacing the primary: docs/archive/live-trend-quality-preregistration.md.
-SHADOW_LIVE_MODELS: tuple[LiveModel, ...] = (TrendRevenueModel(),)
+#: Evidence: docs/archive/pre-2016-selection-validation.md.
+PRIMARY_LIVE_MODEL: LiveModel = TrendRevenueModel()
+#: Frozen every session next to the primary, for comparison only.
+SHADOW_LIVE_MODELS: tuple[LiveModel, ...] = (LiveModel(),)
 
 
 @dataclass(frozen=True)

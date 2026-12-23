@@ -101,7 +101,7 @@ export function WatchlistQuickGlance({ onStockClick, anomalies, diagnosticsLoadi
                 {(() => {
                   const signal = rankedBySymbol.get(r.symbol)
                   const summary = signal
-                    ? `#${signal.rank}，Quant ${fmtPct(signal.score)}，${selectionReasons(signal).slice(0, 1).join('') || '符合既有動能條件'}`
+                    ? `#${signal.rank}，Quant ${fmtPct(signal.score)}，${selectionReasons(signal).slice(0, 1).join('') || '符合模型入選條件'}`
                     : quant.validRun ? '今日未進入 Top 10' : '今日 Quant 排名不可用'
                   const anomaly = anomalyBySymbol.get(r.symbol)
                   return <div className="max-w-[240px] truncate text-xs text-secondary">{summary}{anomaly?.signal_count ? `，異常 ${anomaly.signal_count} 項` : ''}</div>

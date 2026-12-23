@@ -23,16 +23,46 @@ function horizonLabel(summary: TaiwanLiveQuantHorizonSummary | undefined) {
   return `命中率 ${rate}／${summary.evaluated_count}，平均 ${average}`
 }
 
+/** 每日模型的因子名稱，依顯示順序排列；歷史快照可能來自任一個模型。 */
+const FACTORS: Array<[key: string, short: string, reason: string]> = [
+  ['high_proximity_240d', '接近高點', '股價接近一年高點'],
+  ['risk_adjusted_momentum_120d', '漲勢穩定', '半年漲勢穩定'],
+  ['low_volatility_60d', '低波動', '近 60 日波動小'],
+  ['revenue_high_12m', '營收新高', '月營收接近一年新高'],
+  ['revenue_acceleration', '營收加速', '營收成長加速'],
+  ['momentum_5d', '5D 動能', '短期動能排名前段'],
+  ['momentum_20d', '20D 動能', '中期動能排名前段'],
+  ['momentum_60d', '60D 動能', '長期動能排名前段'],
+]
+
+/** 每個模型自己的歷史測試結果，不能套用在別的模型上。 */
+const MODEL_EVIDENCE: Record<string, string> = {
+  'tw-eod-momentum': '歷史測試（2016 至 2026-08，扣除交易成本）：這個排序的前 10 名持有 20 個交易日，44% 賺錢，最差的一成虧損超過 21%；平均報酬靠少數大漲股拉高。',
+  'tw-eod-trend-revenue': '歷史測試（2005 至 2015 年上市股票，扣除交易成本）：這個排序的前 10 名持有 20 個交易日，52% 賺錢，最差的一成虧損超過 8%；2026 年 8 至 12 月則是 41% 賺錢。將近一半仍會虧損，歷史統計不保證未來。',
+}
+
+function modelFactors(signal: Pick<TaiwanLiveQuantSignal, 'feature_percentiles'>) {
+  return FACTORS.filter(([key]) => key in signal.feature_percentiles)
+}
+
+/** 波動、成交額與相對量；每個模型凍結的欄位不同，只列出快照裡有的。 */
+function tradingFacts(features: Record<string, unknown> | undefined): string[] {
+  const volatility20 = finite(features?.volatility_20d)
+  const lowVolatility60 = finite(features?.low_volatility_60d)
+  const adv20 = finite(features?.adv20_twd)
+  const relativeVolume = finite(features?.relative_volume)
+  return [
+    volatility20 != null && `20D 波動 ${formatPct(volatility20)}`,
+    lowVolatility60 != null && `60D 波動 ${formatPct(-lowVolatility60)}`,
+    adv20 != null && `20D 日均成交額 ${(adv20 / 1_000_000).toFixed(0)} 百萬`,
+    relativeVolume != null && `相對量 ${relativeVolume.toFixed(2)}`,
+  ].filter((fact): fact is string => Boolean(fact))
+}
+
 export function selectionReasons(signal: Pick<TaiwanLiveQuantSignal, 'feature_percentiles'>): string[] {
-  const labels = [
-    ['momentum_5d', '短期動能排名前段'],
-    ['momentum_20d', '中期動能排名前段'],
-    ['momentum_60d', '長期動能排名前段'],
-  ] as const
-  return labels
-    .filter(([feature]) => finite(signal.feature_percentiles[feature]) != null && signal.feature_percentiles[feature] >= 0.7)
-    .slice(0, 3)
-    .map(([, label]) => label)
+  return modelFactors(signal)
+    .filter(([key]) => (finite(signal.feature_percentiles[key]) ?? 0) >= 0.7)
+    .map(([, , reason]) => reason)
 }
 
 export interface TodayQuantSelectionData {
@@ -158,14 +188,13 @@ export function TodaySelection({ symbol, onResearchContext }: { symbol?: string;
         </div>
         <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs">
           <span>排名 #{ranked.rank}</span><span>分數 {formatPct(ranked.score, 1)}</span>
-          {Object.entries(ranked.feature_percentiles).map(([key, value]) => (
-            <span key={key} className="text-secondary">{key.replace('momentum_', '')}D 動能 {formatPct(value)}</span>
+          <span className="text-muted">因子百分位</span>
+          {modelFactors(ranked).map(([key, short]) => (
+            <span key={key} className="text-secondary">{short} {formatPct(finite(ranked.feature_percentiles[key]))}</span>
           ))}
-          <span className="text-secondary">20D 波動 {formatPct(finite(features?.volatility_20d))}</span>
-          <span className="text-secondary">20D 日均成交額 {finite(features?.adv20_twd) == null ? '—' : `${(finite(features?.adv20_twd)! / 1_000_000).toFixed(0)} 百萬`}</span>
-          <span className="text-secondary">相對量 {finite(features?.relative_volume)?.toFixed(2) ?? '—'}</span>
+          {tradingFacts(features).map(fact => <span key={fact} className="text-secondary">{fact}</span>)}
         </div>
-        <p className="mt-1.5 text-xs text-secondary">{selected ? (selectionReasons(selected).join('、') || '入選條件符合既有動能規則') : '此分數來自凍結的 full-universe ranking，未達 Top-N 入選結果'}。說明取自凍結快照因子百分位，未重新計分。</p>
+        <p className="mt-1.5 text-xs text-secondary">{selected ? (selectionReasons(selected).join('、') || '符合模型入選條件') : '此分數來自凍結的 full-universe ranking，未達 Top-N 入選結果'}。說明取自凍結快照因子百分位，未重新計分。</p>
       </section>
     )
   }
@@ -182,7 +211,7 @@ export function TodaySelection({ symbol, onResearchContext }: { symbol?: string;
 
       {validRun?.outcome_summary ? <div aria-label="每日推薦績效" className="mb-3 grid gap-2 text-xs sm:grid-cols-3">{(['1D', '5D', '20D'] as const).map(horizon => <div key={horizon} className="rounded border border-border/60 bg-surface/60 px-2 py-1.5"><span className="font-semibold">{horizon}</span><span className="ml-2 text-muted">{horizonLabel(validRun.outcome_summary?.[horizon])}</span></div>)}</div> : null}
 
-      {validRun && signals.length > 0 ? <p className="mb-2 text-xs text-muted">歷史測試（2016 至 2026-08，扣除交易成本）：這個排序的前 10 名持有 20 個交易日，44% 賺錢，最差的一成虧損超過 21%；平均報酬靠少數大漲股拉高。</p> : null}
+      {validRun && signals.length > 0 && MODEL_EVIDENCE[validRun.snapshot.model.model_id ?? ''] ? <p className="mb-2 text-xs text-muted">{MODEL_EVIDENCE[validRun.snapshot.model.model_id ?? '']}</p> : null}
       {loading ? <div className="flex items-center gap-2 py-5 text-xs text-muted" role="status"><Loader2 className="h-4 w-4 animate-spin" />讀取最新已完成的 live 排名…</div> : null}
       {error ? <div className="flex items-center justify-between gap-2 py-2 text-xs text-muted" role="alert"><span>Live Quant 或行情資料目前無法完整讀取，請稍後重試。</span><button type="button" onClick={() => { selection.refetch(); if (symbols.length) void quotes.refetch() }} className="inline-flex items-center gap-1"><RefreshCw className="h-3 w-3" />重試</button></div> : null}
       {!loading && !error && !latest ? <p className="py-4 text-xs text-muted">目前尚無已完成的 live 排名；資料不足或非交易日不會以歷史 OOS 代替。<span className="ml-1">目前尚無正式推薦</span>{liveReadiness?.reasons?.length ? `（${liveReadiness.reasons.join('、')}）` : ''}</p> : null}
@@ -192,26 +221,24 @@ export function TodaySelection({ symbol, onResearchContext }: { symbol?: string;
       {!loading && !error && validRun && signals.length > 0 ? (
         <div className="overflow-x-auto">
           <table className="w-full min-w-[760px] text-left text-xs">
-            <thead className="text-xs text-muted"><tr><th className="px-2 py-1">排名 / 標的</th><th className="px-2 py-1">現價 / 漲跌</th><th className="px-2 py-1">Quant 分數</th><th className="px-2 py-1">動能 5 / 20 / 60D</th><th className="px-2 py-1">波動 / 流動性 / 相對量</th><th className="px-2 py-1">入選原因</th><th className="px-2 py-1">自選</th><th className="px-2 py-1">研究</th></tr></thead>
+            <thead className="text-xs text-muted"><tr><th className="px-2 py-1">排名 / 標的</th><th className="px-2 py-1">現價 / 漲跌</th><th className="px-2 py-1">Quant 分數</th><th className="px-2 py-1">因子百分位</th><th className="px-2 py-1">波動與成交量</th><th className="px-2 py-1">入選原因</th><th className="px-2 py-1">自選</th><th className="px-2 py-1">研究</th></tr></thead>
             <tbody>{signals.slice(0, 10).map(item => {
               const quote = quoteMap.get(item.symbol)
               const features = featureMap.get(item.symbol)
-              const adv20 = finite(features?.adv20_twd)
               const current = quote?.last_price ?? item.reference_close
               const percent = quote?.last_price == null ? null : finite(quote.change_pct)
               const quoteLabel = quote == null ? quotes.isLoading ? '行情載入中，顯示最近收盤' : '最近收盤' : quote.last_price == null ?
                 `無有效報價，顯示排名參考收盤 ${quote.trade_date}` : !quote.source_meta ?
                 `行情狀態未知 ${quote.trade_date}` : quote.source_meta.is_stale ?
                   `行情偏舊 ${quote.trade_date}` : `${quote.source_meta.is_realtime ? '即時行情' : '收盤行情'} ${quote.trade_date}`
-              const momentum = ['momentum_5d', 'momentum_20d', 'momentum_60d'].map(key => item.feature_percentiles[key])
               const reason = selectionReasons(item)
               return <tr key={item.symbol} className="border-t border-border/60 hover:bg-elevated/40">
                 <td className="px-2 py-2"><Link to={`/stocks/${encodeURIComponent(item.symbol)}`} className="font-medium text-foreground hover:text-accent"><span className="mr-1 text-muted">#{item.rank}</span>{item.name || quote?.name || item.symbol}<span className="ml-1 text-xs text-muted">{item.symbol}</span></Link></td>
                 <td className="px-2 py-2 font-mono">快照 {item.reference_close.toFixed(2)}<span className="ml-1 text-xs font-sans text-muted">{validRun.snapshot.signal_session}</span><div className="text-xs font-sans text-muted">目前 <span>{current.toFixed(2)}</span><span className={`ml-1 ${percent == null || percent === 0 ? 'text-muted' : percent > 0 ? 'text-bull' : 'text-bear'}`}>{percent == null ? '' : `${percent.toFixed(2)}%`}</span>，<span>{quoteLabel}</span></div></td>
                 <td className="px-2 py-2 font-mono">{formatPct(item.score)}</td>
-                <td className="px-2 py-2 font-mono">{momentum.map(value => formatPct(finite(value))).join(' / ')}</td>
-                <td className="px-2 py-2 text-secondary">{formatPct(finite(features?.volatility_20d))} / {adv20 == null ? '—' : `${(adv20 / 1_000_000).toFixed(0)}M`} / {finite(features?.relative_volume)?.toFixed(2) ?? '—'}</td>
-                <td className="max-w-[220px] px-2 py-2 text-secondary">{item.reason_summary || reason.join('、') || '既有動能選取條件'}</td>
+                <td className="max-w-[220px] px-2 py-2">{modelFactors(item).map(([key, short]) => `${short} ${formatPct(finite(item.feature_percentiles[key]))}`).join('、')}</td>
+                <td className="px-2 py-2 text-secondary">{tradingFacts(features).join('、') || '—'}</td>
+                <td className="max-w-[220px] px-2 py-2 text-secondary">{item.reason_summary || reason.join('、') || '符合模型入選條件'}</td>
                 <td className="px-2 py-2">{watchlistSymbols.has(item.symbol) ? <span className="text-xs text-muted">已加入</span> : <button type="button" aria-label={`將 ${item.symbol} 加入自選`} onClick={() => add.mutate(item.symbol)} disabled={add.isPending || watchlist.isError} className="inline-flex items-center gap-1 rounded border border-border px-1.5 py-1 text-xs hover:text-accent disabled:opacity-50"><Star className="h-3 w-3" />{watchlist.isError ? '自選不可用' : '加入'}</button>}</td>
                 <td className="px-2 py-2"><Link to={`/stocks/${encodeURIComponent(item.symbol)}`} state={{ aiResearchRequested: true }} className="whitespace-nowrap rounded border border-accent/30 px-1.5 py-1 text-xs text-accent hover:bg-accent/10">AI 分析</Link></td>
               </tr>

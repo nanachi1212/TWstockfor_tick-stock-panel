@@ -18,7 +18,7 @@ from fastapi.testclient import TestClient
 from app.api import taiwan_live
 from app.taiwan.corporate_actions import CorporateActionEvent, event_market_open
 from app.taiwan.providers.corporate_actions import SOURCE_URLS
-from app.taiwan.quant import live_runner
+from app.taiwan.quant import live_runner, live_store
 from app.taiwan.quant.feature_manifest import FeatureManifest, training_matrix
 from app.taiwan.quant.live_contract import (
     LiveModel,
@@ -37,6 +37,13 @@ from app.taiwan.realtime.calendar import TAIPEI_TZ, TaiwanTradingCalendar
 
 DAY = date(2026, 9, 21)
 NOW = datetime(2026, 9, 21, 17, tzinfo=TAIPEI_TZ)
+
+
+@pytest.fixture(autouse=True)
+def momentum_as_primary(monkeypatch):
+    """The ledger mechanics below are model-independent; the momentum model needs the smallest fixtures."""
+    for module in (live_runner, live_store, taiwan_live):
+        monkeypatch.setattr(module, "PRIMARY_LIVE_MODEL", LiveModel())
 
 
 def test_signal_reason_metadata_is_deterministic_and_uses_existing_policy_values():
@@ -69,7 +76,7 @@ def test_live_quant_alerts_are_persisted_before_sse_and_external_dispatch(monkey
             return {"audit_status": "ok", "session": "2026-09-21", "snapshot": {"signals": []}}
 
     class Engine:
-        def evaluate_quant_top10(self, _signals, _session, *, persist_events):
+        def evaluate_quant_top10(self, _signals, _session, *, persist_events, model_key):
             accepted = persist_events([event])
             assert accepted == [event["alert_id"]]
             return [event]
@@ -113,7 +120,7 @@ def test_live_quant_duplicate_alert_is_not_dispatched(monkeypatch, tmp_path):
             return {"audit_status": "ok", "session": "2026-09-21", "snapshot": {"signals": []}}
 
     class Engine:
-        def evaluate_quant_top10(self, _signals, _session, *, persist_events):
+        def evaluate_quant_top10(self, _signals, _session, *, persist_events, model_key):
             accepted = persist_events([event])
             return [item for item in [event] if item["alert_id"] in accepted]
 

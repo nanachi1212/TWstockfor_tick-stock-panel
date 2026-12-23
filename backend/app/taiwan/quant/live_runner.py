@@ -70,7 +70,7 @@ class LiveInputs:
     revenue: RevenueHistory | None = None
 
 
-def _official_calendar(today: date, days: int = PRIMARY_LIVE_MODEL.history_days) -> TaiwanTradingCalendar:
+def _official_calendar(today: date, days: int = LiveModel.history_days) -> TaiwanTradingCalendar:
     """Seed closures from TWSE's official annual holiday schedule.
 
     Without it an official holiday on a weekday (e.g. 2026-10-09 National Day
@@ -190,8 +190,8 @@ class CurrentLiveSource:
             records.extend({**r, "symbol": f'{r["raw_code"]}.{exchange}'}
                            for r in self.observations[(session, exchange)])
         observed = pl.DataFrame(records, infer_schema_length=None)
-        # Only what the primary model is defined on; see ComparisonSource for longer windows.
-        start = session - timedelta(days=PRIMARY_LIVE_MODEL.history_days)
+        # The window every model shares; see ExtendedSource for longer ones.
+        start = session - timedelta(days=LiveModel.history_days)
         history = self.daily.read_range(None, start, session - timedelta(days=1))
         current = observed.select(PRICE_COLUMNS)
         history = pl.concat([history.select(PRICE_COLUMNS), current], how="diagonal_relaxed")
@@ -231,11 +231,10 @@ class CurrentLiveSource:
         return pl.DataFrame(rows, schema={"symbol": pl.String, "date": pl.Date, "close": pl.Float64})
 
 
-class ComparisonSource:
-    """The primary model's evidence plus the older days and revenue one comparison model needs.
+class ExtendedSource:
+    """The shared evidence plus the older days and official revenue one model needs.
 
-    Everything here is read after the primary model is done, so a missing older day, a
-    slow page or a damaged local file can block only the comparison.
+    A missing older day, a slow page or a damaged local file blocks only that model.
     """
     def __init__(self, base: CurrentLiveSource, days: int) -> None:
         self.base = base
@@ -454,6 +453,8 @@ def run_current_live(*, source=None, ledger: LiveLedger | None = None,
     source = source or CurrentLiveSource()
     ledger = ledger or LiveLedger(evidence=source.evidence)
     model = model or PRIMARY_LIVE_MODEL
+    loader = (ExtendedSource(source, model.history_days)
+              if isinstance(source, CurrentLiveSource) and model.history_days > LiveModel.history_days else source)
     try:
         with ledger.construction_lock(model):
             metadata = ledger.activate(model)
@@ -465,7 +466,7 @@ def run_current_live(*, source=None, ledger: LiveLedger | None = None,
                 result = {"status": "noop", "session": session.isoformat(),
                           "snapshot_hash": existing["snapshot_hash"]}
             else:
-                inputs = source.load(session)
+                inputs = loader.load(session)
                 if inputs.session != session or inputs.cutoff > ledger.clock():
                     raise ValueError("live source session/cutoff mismatch")
                 result = ledger.freeze(build_live_batch(inputs, model))
@@ -550,6 +551,7 @@ def _evaluate_live_quant_alerts(freeze: dict[str, Any], ledger: LiveLedger, app_
         signals,
         session,
         persist_events=persist_events,
+        model_key=PRIMARY_LIVE_MODEL.key,
     )
     if persisted_events:
         output_events = persisted_events
@@ -624,8 +626,8 @@ def run_live_cycle(*, app_state=None) -> dict[str, Any]:
         combined = {"freeze": freeze, "quant_alerts": alerts, "maturation": maturation}
         ledger.record_operation(combined)
         # Last on purpose: the primary list, alerts, outcomes and operation record are final here.
-        shadow = [run_current_live(source=ComparisonSource(source, model.history_days), ledger=ledger,
-                                   model=model, record=False) for model in SHADOW_LIVE_MODELS]
+        shadow = [run_current_live(source=source, ledger=ledger, model=model, record=False)
+                  for model in SHADOW_LIVE_MODELS]
         for model, result in zip(SHADOW_LIVE_MODELS, shadow, strict=True):
             if result["status"] not in {"frozen", "noop"}:
                 logger.warning("Comparison model %s: %s %s", model.model_id, result["status"], result.get("reason"))

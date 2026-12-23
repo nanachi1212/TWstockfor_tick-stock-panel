@@ -56,6 +56,7 @@ from app.taiwan.evidence_units import (
     signal_values_for_ai,
     twd_to_100m,
 )
+from app.taiwan.quant.live_contract import TrendRevenueModel
 from app.taiwan.realtime.calendar import TaiwanTradingCalendar, taipei_now
 from app.taiwan.research_context import (
     TaiwanStockResearchContext,
@@ -723,6 +724,7 @@ def _sanitize_personal_context(value: dict[str, Any] | None) -> dict[str, dict[s
             if isinstance(features, dict):
                 safe_features = finite_numbers(features, {
                     "momentum_5d", "momentum_20d", "momentum_60d", "volatility_20d", "adv20_twd", "relative_volume",
+                    *TrendRevenueModel.features,
                 })
                 if safe_features:
                     quant["feature_percentiles"] = safe_features

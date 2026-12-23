@@ -57,6 +57,25 @@ describe('TodaySelection', () => {
     expect(screen.getAllByRole('row')).toHaveLength(11)
     expect(screen.getAllByRole('link', { name: 'AI 分析' })[0]).toHaveAttribute('href', '/stocks/2330.TWSE')
     expect(api.taiwanQuantEvaluation).toBeUndefined()
+    expect(screen.queryByText(/歷史測試/)).not.toBeInTheDocument()
+  })
+
+  it('names the factors and history of the model that built the snapshot', async () => {
+    setup()
+    const run = await vi.mocked(api.taiwanQuantLiveRun).getMockImplementation()!('live-model', '2026-09-23') as any
+    vi.mocked(api.taiwanQuantLiveRun).mockResolvedValue({ ...run, snapshot: {
+      ...run.snapshot, model: { ...run.snapshot.model, model_id: 'tw-eod-trend-revenue' },
+      signals: [{ ...signals[0], feature_percentiles: {
+        high_proximity_240d: 0.95, risk_adjusted_momentum_120d: 0.9, low_volatility_60d: 0.4, revenue_high_12m: 0.88, revenue_acceleration: 0.72,
+      } }],
+      features: [{ symbol: signals[0].symbol, low_volatility_60d: -0.0123, adv20_twd: 45_000_000 }],
+    } })
+    renderSelection()
+    expect(await screen.findByText('股價接近一年高點、半年漲勢穩定、月營收接近一年新高、營收成長加速')).toBeInTheDocument()
+    expect(screen.getByText(/接近高點 95\.0%、.*營收加速 72\.0%/)).toBeInTheDocument()
+    expect(screen.getByText('60D 波動 1.2%、20D 日均成交額 45 百萬')).toBeInTheDocument()
+    expect(screen.getByText(/52% 賺錢.*41% 賺錢/)).toBeInTheDocument()
+    expect(screen.queryByText(/44% 賺錢/)).not.toBeInTheDocument()
   })
 
   it('navigates to detail and shows the same live score and factor breakdown there', async () => {
