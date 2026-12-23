@@ -6,6 +6,14 @@ import pytest
 from app.taiwan import fundamentals_warm
 
 
+@pytest.fixture(autouse=True)
+def pauses(monkeypatch):
+    """Quota pauses are recorded, never slept."""
+    slept = []
+    monkeypatch.setattr(fundamentals_warm.time, "sleep", slept.append)
+    return slept
+
+
 class _FakeService:
     def __init__(self):
         import tempfile
@@ -198,7 +206,7 @@ def test_refresh_keeps_readable_old_cache_until_validated_replacement(monkeypatc
     )
     result = fundamentals_warm.warm_fundamentals([symbol])
 
-    assert reads_during_refresh == [True]
+    assert set(reads_during_refresh) == {True}
     if outcome == "available":
         assert original.get(dataset, symbol)["data_date"] == "2026-09-01"
     else:
@@ -282,6 +290,111 @@ def test_request_failures_still_block_completion(monkeypatch, tmp_path, name, re
     assert result["unavailable"][name] == 1
     assert result["skipped"][name] == 0
     assert not (tmp_path / "fundamentals_warm.last").exists()
+
+
+def _run_with(monkeypatch, tmp_path, fake, symbols):
+    monkeypatch.setattr(fundamentals_warm, "_lock_path", lambda: tmp_path / "warm.lock")
+    monkeypatch.setattr(
+        "app.taiwan.fundamental_chips_service.get_fundamental_chips_service", lambda: fake)
+    return fundamentals_warm.warm_fundamentals(symbols)
+
+
+def _http_402(*args, **kwargs):
+    import urllib.error
+
+    raise urllib.error.HTTPError("https://example.invalid", 402, "Payment Required", None, None)
+
+
+def test_quota_exhaustion_waits_and_repeats_the_same_request(monkeypatch, tmp_path, pauses):
+    """2026-12-23 17:55: FinMind answered 402 for 8 minutes and 18 of 50 stocks lost their revenue."""
+    from app.taiwan.finmind_cache import NEGATIVE_TTL, FinMindCache
+    from app.taiwan.fundamental_chips_service import TaiwanFundamentalChipsService
+    from app.taiwan.providers import finmind_provider
+
+    real = TaiwanFundamentalChipsService(
+        cache=FinMindCache(tmp_path / "cache"),
+        finmind_adapter=finmind_provider.FinMindAdapter(), official_fundamentals=SimpleNamespace())
+    monkeypatch.setattr(real, "_is_finmind_enabled", lambda: True)
+    monkeypatch.setattr(finmind_provider, "fetch_json", _http_402)
+    requested = []
+
+    class QuotaService(_FakeService):
+        def get_monthly_revenue(self, symbol):
+            requested.append(symbol)
+            if len(requested) in (2, 3):  # the real adapter and service produce the reason text
+                real.cache.clear("TaiwanStockMonthRevenue", symbol)
+                return real.get_monthly_revenue(symbol)
+            return self._result("revenue", symbol)
+
+    result = _run_with(monkeypatch, tmp_path, QuotaService(), ["2330.TWSE", "2317.TWSE", "6488.TPEX"])
+
+    assert requested == ["2330.TWSE", "2317.TWSE", "2317.TWSE", "2317.TWSE", "6488.TPEX"]
+    assert pauses == [fundamentals_warm.QUOTA_PAUSE_SECONDS] * 2
+    assert fundamentals_warm.QUOTA_PAUSE_SECONDS > NEGATIVE_TTL
+    assert result["status"] == "ok" and result["available"]["revenue"] == 3
+    assert result["quota_pauses"] == 2
+
+
+def test_quota_that_never_recovers_ends_the_run_as_partial(monkeypatch, tmp_path, pauses):
+    fake = _FakeService()
+    fake.get_monthly_revenue = lambda symbol: SimpleNamespace(meta=SimpleNamespace(
+        status="unavailable",
+        fallback_reason="TaiwanStockMonthRevenue request failed: 頻率限制: quota"))
+    result = _run_with(monkeypatch, tmp_path, fake, ["2330.TWSE", "2317.TWSE"])
+
+    assert len(pauses) == fundamentals_warm.MAX_QUOTA_PAUSES
+    assert result["status"] == "partial" and result["unavailable"]["revenue"] == 2
+    assert not (tmp_path / "fundamentals_warm.last").exists()
+
+
+def test_transient_failures_are_retried_once_after_the_run(monkeypatch, tmp_path, pauses):
+    seen = []
+
+    class FlakyService(_FakeService):
+        def get_foreign_shareholding(self, symbol):
+            seen.append(symbol)
+            if seen == ["2330.TWSE"]:
+                raise TimeoutError("fixture")
+            return self._result("shareholding", symbol)
+
+    result = _run_with(monkeypatch, tmp_path, FlakyService(), ["2330.TWSE", "2317.TWSE"])
+
+    assert seen == ["2330.TWSE", "2317.TWSE", "2330.TWSE"]
+    assert result["status"] == "ok" and result["failed"] == 0 and pauses == []
+    assert result["available"]["shareholding"] == 2
+
+
+def test_an_outage_is_not_requested_twice(monkeypatch, tmp_path):
+    fake, seen = _FakeService(), []
+
+    def shareholding(symbol):
+        seen.append(symbol)
+        raise TimeoutError("fixture")
+
+    fake.get_foreign_shareholding = shareholding
+    monkeypatch.setattr(fundamentals_warm, "MAX_RETRIES", 1)
+    result = _run_with(monkeypatch, tmp_path, fake, ["2330.TWSE", "2317.TWSE"])
+
+    assert seen == ["2330.TWSE", "2317.TWSE"]
+    assert result["failed"] == 2 and result["status"] == "partial"
+
+
+def test_valuation_recovers_when_the_snapshot_succeeds_on_retry(monkeypatch, tmp_path):
+    fake, primes = _FakeService(), []
+
+    def prime(exchange):
+        primes.append(exchange)
+        if primes == ["TWSE"]:
+            raise ValueError("empty or duplicate valuation snapshot")
+
+    fake.prime_valuation_cache = prime
+    fake.get_valuation = lambda symbol, exchange: SimpleNamespace(meta=SimpleNamespace(
+        status="available" if primes.count("TWSE") == 2 else "unavailable",
+        fallback_reason=None if primes.count("TWSE") == 2 else "ConnectError"))
+    result = _run_with(monkeypatch, tmp_path, fake, ["2330.TWSE"])
+
+    assert primes == ["TWSE", "TPEX", "TWSE"]
+    assert result["status"] == "ok" and result["available"]["valuation"] == 1
 
 
 def test_missing_official_row_blocks_completion_when_snapshot_failed(monkeypatch, tmp_path):

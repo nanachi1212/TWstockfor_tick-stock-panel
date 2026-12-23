@@ -51,6 +51,11 @@ class FinMindRateLimitError(FinMindError):
     pass
 
 
+def is_rate_limit_reason(reason: str | None) -> bool:
+    """Whether a stored failure reason came from FinMindRateLimitError (services keep only its text)."""
+    return bool(reason) and ("請求頻率上限" in reason or "頻率限制" in reason)
+
+
 class FinMindNetworkError(FinMindError):
     """Network connection timeout or unreachable host."""
     pass

@@ -18,7 +18,8 @@ from typing import Any
 
 import polars as pl
 
-from app.taiwan.finmind_cache import FinMindCache
+from app.taiwan.finmind_cache import NEGATIVE_TTL, FinMindCache
+from app.taiwan.providers.finmind_provider import is_rate_limit_reason
 
 logger = logging.getLogger(__name__)
 
@@ -31,7 +32,15 @@ DAILY_DATASETS = {
     "shareholding": "TaiwanStockShareholding",
     "lending": "TaiwanStockSecuritiesLending",
 }
-# A run takes at most ~8h; a dead owner's lock must not block the next day's 17:30 run.
+# FinMind's quota is hourly and shared by every computer using the account. Every request
+# fails until it recovers, so wait and repeat the same one instead of skipping the symbols
+# that happen to come next. Longer than NEGATIVE_TTL, or the repeat would read the cached error.
+QUOTA_PAUSE_SECONDS = NEGATIVE_TTL + 60
+MAX_QUOTA_PAUSES = 6
+# Isolated failures get one more try after the run; more than this is an outage, left to the next run.
+MAX_RETRIES = 200
+# A run takes at most ~8h plus ~2h of pauses and retries; a dead owner's lock must not
+# block the next day's 17:30 run.
 LOCK_MAX_AGE = timedelta(hours=12)
 
 
@@ -105,6 +114,10 @@ def _refresh(svc, dataset: str, symbol: str, fetch):
         return result
 
 
+def _reason(meta) -> str:
+    return getattr(meta, "fallback_reason", None) or getattr(meta, "reason", None) or ""
+
+
 def _is_skipped(name: str, meta) -> bool:
     """Explicit non-applicability is terminal; request failures and unknown states retry.
 
@@ -118,7 +131,7 @@ def _is_skipped(name: str, meta) -> bool:
         return False
     if meta.status in {"not_applicable", "unsupported", "disabled"}:
         return True
-    reason = getattr(meta, "fallback_reason", None) or getattr(meta, "reason", None) or ""
+    reason = _reason(meta)
     return (
         reason == "FinMind provider disabled"
         or reason.endswith(" returned no rows")
@@ -136,16 +149,42 @@ def _warm(symbols: list[str] | None) -> dict[str, Any]:
     available = {"valuation": 0, "revenue": 0, "financials": 0, "shareholding": 0, "lending": 0}
     unavailable = dict.fromkeys(available, 0)
     skipped = dict.fromkeys(available, 0)
-    failed = 0
+    pauses = 0
     # A missing official row only proves non-coverage once that exchange's snapshot validated;
     # an empty/failed snapshot makes every per-symbol lookup "row not found" too.
     primed: set[str] = set()
-    for exchange in (("TWSE", "TPEX") if symbols else ()):
+
+    def prime(exchange: str) -> None:
         try:  # one official request per exchange instead of one per symbol
             svc.prime_valuation_cache(exchange)
             primed.add(exchange)
         except Exception as exc:
             logger.warning("valuation snapshot %s failed: %s", exchange, type(exc).__name__)
+
+    def attempt(symbol: str, name: str, fetch) -> str:
+        nonlocal pauses
+        dataset = DAILY_DATASETS.get(name)
+        while True:
+            try:
+                meta = (_refresh(svc, dataset, symbol, fetch) if dataset else fetch(svc)).meta
+            except Exception as exc:  # one symbol/dataset must not stop the warm
+                logger.warning("fundamentals warm %s %s failed: %s", symbol, name, type(exc).__name__)
+                return "failed"
+            if meta is not None and meta.status == "available":
+                return "available"
+            if _is_skipped(name, meta) and (name != "valuation" or symbol.rsplit(".", 1)[-1] in primed):
+                return "skipped"
+            if pauses >= MAX_QUOTA_PAUSES or not is_rate_limit_reason(_reason(meta)):
+                return "unavailable"
+            pauses += 1
+            logger.warning("fundamentals warm: FinMind quota exhausted at %s %s, pausing %ds (%d/%d)",
+                           symbol, name, QUOTA_PAUSE_SECONDS, pauses, MAX_QUOTA_PAUSES)
+            time.sleep(QUOTA_PAUSE_SECONDS)
+
+    done = {"available": available, "skipped": skipped}
+    incomplete: list[tuple[str, str, Any, str]] = []
+    for exchange in (("TWSE", "TPEX") if symbols else ()):
+        prime(exchange)
     for index, symbol in enumerate(symbols, start=1):
         exchange = symbol.rsplit(".", 1)[-1]
         steps = (
@@ -156,26 +195,38 @@ def _warm(symbols: list[str] | None) -> dict[str, Any]:
             ("lending", lambda service, s=symbol: service.get_securities_lending(s)),
         )
         for name, fetch in steps:
-            try:
-                dataset = DAILY_DATASETS.get(name)
-                meta = (_refresh(svc, dataset, symbol, fetch) if dataset else fetch(svc)).meta
-                if meta is not None and meta.status == "available":
-                    available[name] += 1
-                elif _is_skipped(name, meta) and (name != "valuation" or exchange in primed):
-                    skipped[name] += 1
-                else:
-                    unavailable[name] += 1
-            except Exception as exc:  # one symbol/dataset must not stop the warm
-                failed += 1
-                logger.warning("fundamentals warm %s %s failed: %s", symbol, name, type(exc).__name__)
+            outcome = attempt(symbol, name, fetch)
+            if outcome in done:
+                done[outcome][name] += 1
+            else:
+                incomplete.append((symbol, name, fetch, outcome))
         if index % 50 == 0:
             logger.info("fundamentals warm %d/%d available=%s", index, len(symbols), available)
-    incomplete = failed + sum(unavailable.values())
+
+    if 0 < len(incomplete) <= MAX_RETRIES:
+        logger.info("fundamentals warm retrying %d incomplete items", len(incomplete))
+        for exchange in {symbol.rsplit(".", 1)[-1] for symbol, name, _, _ in incomplete
+                         if name == "valuation"} - primed:
+            prime(exchange)
+        first_pass, incomplete = incomplete, []
+        for symbol, name, fetch, _ in first_pass:
+            outcome = attempt(symbol, name, fetch)
+            if outcome in done:
+                done[outcome][name] += 1
+            else:
+                incomplete.append((symbol, name, fetch, outcome))
+    failed = 0
+    for _, name, _, outcome in incomplete:
+        if outcome == "failed":
+            failed += 1
+        else:
+            unavailable[name] += 1
     status = "ok" if not incomplete else ("partial" if sum(available.values()) else "error")
     if not symbols:
         status = "skipped"
     result = {"status": status, "symbols": len(symbols), "available": available,
               "unavailable": unavailable, "skipped": skipped, "failed": failed,
+              "quota_pauses": pauses,
               "elapsed_seconds": round(time.monotonic() - started, 1)}
     logger.info("fundamentals warm finished: %s", result)
     return result
