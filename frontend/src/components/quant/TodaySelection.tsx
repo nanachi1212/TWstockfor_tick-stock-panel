@@ -45,6 +45,20 @@ function modelFactors(signal: Pick<TaiwanLiveQuantSignal, 'feature_percentiles'>
   return FACTORS.filter(([key]) => key in signal.feature_percentiles)
 }
 
+/** 波動、成交額與相對量；每個模型凍結的欄位不同，只列出快照裡有的。 */
+function tradingFacts(features: Record<string, unknown> | undefined): string[] {
+  const volatility20 = finite(features?.volatility_20d)
+  const lowVolatility60 = finite(features?.low_volatility_60d)
+  const adv20 = finite(features?.adv20_twd)
+  const relativeVolume = finite(features?.relative_volume)
+  return [
+    volatility20 != null && `20D 波動 ${formatPct(volatility20)}`,
+    lowVolatility60 != null && `60D 波動 ${formatPct(-lowVolatility60)}`,
+    adv20 != null && `20D 日均成交額 ${(adv20 / 1_000_000).toFixed(0)} 百萬`,
+    relativeVolume != null && `相對量 ${relativeVolume.toFixed(2)}`,
+  ].filter((fact): fact is string => Boolean(fact))
+}
+
 export function selectionReasons(signal: Pick<TaiwanLiveQuantSignal, 'feature_percentiles'>): string[] {
   return modelFactors(signal)
     .filter(([key]) => (finite(signal.feature_percentiles[key]) ?? 0) >= 0.7)
@@ -178,9 +192,7 @@ export function TodaySelection({ symbol, onResearchContext }: { symbol?: string;
           {modelFactors(ranked).map(([key, short]) => (
             <span key={key} className="text-secondary">{short} {formatPct(finite(ranked.feature_percentiles[key]))}</span>
           ))}
-          <span className="text-secondary">20D 波動 {formatPct(finite(features?.volatility_20d))}</span>
-          <span className="text-secondary">20D 日均成交額 {finite(features?.adv20_twd) == null ? '—' : `${(finite(features?.adv20_twd)! / 1_000_000).toFixed(0)} 百萬`}</span>
-          <span className="text-secondary">相對量 {finite(features?.relative_volume)?.toFixed(2) ?? '—'}</span>
+          {tradingFacts(features).map(fact => <span key={fact} className="text-secondary">{fact}</span>)}
         </div>
         <p className="mt-1.5 text-xs text-secondary">{selected ? (selectionReasons(selected).join('、') || '符合模型入選條件') : '此分數來自凍結的 full-universe ranking，未達 Top-N 入選結果'}。說明取自凍結快照因子百分位，未重新計分。</p>
       </section>
@@ -209,11 +221,10 @@ export function TodaySelection({ symbol, onResearchContext }: { symbol?: string;
       {!loading && !error && validRun && signals.length > 0 ? (
         <div className="overflow-x-auto">
           <table className="w-full min-w-[760px] text-left text-xs">
-            <thead className="text-xs text-muted"><tr><th className="px-2 py-1">排名 / 標的</th><th className="px-2 py-1">現價 / 漲跌</th><th className="px-2 py-1">Quant 分數</th><th className="px-2 py-1">因子百分位</th><th className="px-2 py-1">波動 / 流動性 / 相對量</th><th className="px-2 py-1">入選原因</th><th className="px-2 py-1">自選</th><th className="px-2 py-1">研究</th></tr></thead>
+            <thead className="text-xs text-muted"><tr><th className="px-2 py-1">排名 / 標的</th><th className="px-2 py-1">現價 / 漲跌</th><th className="px-2 py-1">Quant 分數</th><th className="px-2 py-1">因子百分位</th><th className="px-2 py-1">波動與成交量</th><th className="px-2 py-1">入選原因</th><th className="px-2 py-1">自選</th><th className="px-2 py-1">研究</th></tr></thead>
             <tbody>{signals.slice(0, 10).map(item => {
               const quote = quoteMap.get(item.symbol)
               const features = featureMap.get(item.symbol)
-              const adv20 = finite(features?.adv20_twd)
               const current = quote?.last_price ?? item.reference_close
               const percent = quote?.last_price == null ? null : finite(quote.change_pct)
               const quoteLabel = quote == null ? quotes.isLoading ? '行情載入中，顯示最近收盤' : '最近收盤' : quote.last_price == null ?
@@ -226,7 +237,7 @@ export function TodaySelection({ symbol, onResearchContext }: { symbol?: string;
                 <td className="px-2 py-2 font-mono">快照 {item.reference_close.toFixed(2)}<span className="ml-1 text-xs font-sans text-muted">{validRun.snapshot.signal_session}</span><div className="text-xs font-sans text-muted">目前 <span>{current.toFixed(2)}</span><span className={`ml-1 ${percent == null || percent === 0 ? 'text-muted' : percent > 0 ? 'text-bull' : 'text-bear'}`}>{percent == null ? '' : `${percent.toFixed(2)}%`}</span>，<span>{quoteLabel}</span></div></td>
                 <td className="px-2 py-2 font-mono">{formatPct(item.score)}</td>
                 <td className="max-w-[220px] px-2 py-2">{modelFactors(item).map(([key, short]) => `${short} ${formatPct(finite(item.feature_percentiles[key]))}`).join('、')}</td>
-                <td className="px-2 py-2 text-secondary">{formatPct(finite(features?.volatility_20d))} / {adv20 == null ? '—' : `${(adv20 / 1_000_000).toFixed(0)}M`} / {finite(features?.relative_volume)?.toFixed(2) ?? '—'}</td>
+                <td className="px-2 py-2 text-secondary">{tradingFacts(features).join('、') || '—'}</td>
                 <td className="max-w-[220px] px-2 py-2 text-secondary">{item.reason_summary || reason.join('、') || '符合模型入選條件'}</td>
                 <td className="px-2 py-2">{watchlistSymbols.has(item.symbol) ? <span className="text-xs text-muted">已加入</span> : <button type="button" aria-label={`將 ${item.symbol} 加入自選`} onClick={() => add.mutate(item.symbol)} disabled={add.isPending || watchlist.isError} className="inline-flex items-center gap-1 rounded border border-border px-1.5 py-1 text-xs hover:text-accent disabled:opacity-50"><Star className="h-3 w-3" />{watchlist.isError ? '自選不可用' : '加入'}</button>}</td>
                 <td className="px-2 py-2"><Link to={`/stocks/${encodeURIComponent(item.symbol)}`} state={{ aiResearchRequested: true }} className="whitespace-nowrap rounded border border-accent/30 px-1.5 py-1 text-xs text-accent hover:bg-accent/10">AI 分析</Link></td>
