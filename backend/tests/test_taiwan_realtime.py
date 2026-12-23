@@ -14,6 +14,8 @@ from __future__ import annotations
 
 from datetime import date, datetime
 
+import pytest
+
 from app.taiwan.enrichment.models import SourceMeta
 from app.taiwan.realtime import mis_provider as mis_provider_module
 from app.taiwan.realtime.calendar import (
@@ -169,6 +171,29 @@ class TestTwseMisProviderParsing:
 
         assert q.quote_time == datetime(2026, 8, 28, 13, 30, 0, tzinfo=TAIPEI_TZ)
         assert q.source_meta.source == "twse:mis"
+
+    @pytest.mark.parametrize("overrides,expected", [
+        ({}, 222.5),
+        ({"z": "222.0000"}, 222.0),  # A match in this snapshot wins.
+        ({"trade": None}, None),
+        ({"v": "0"}, None),
+        ({"trade": {"t": "13:30:00", "v": 1, "z": "222.5000"}}, None),  # Later than the snapshot.
+        ({"trade": {"t": "10:46:24", "v": 1, "z": "248.0000"}}, None),  # Outside today's range.
+        ({"trade": {"t": "10:46:24", "v": 1, "z": "-"}}, None),
+    ])
+    def test_price_between_matches_comes_from_the_latest_trade(self, overrides, expected):
+        """2026-12-23 10:46: MIS sent z='-' for 85 of 90 listed names while they were trading."""
+        item = {
+            "c": "2317", "ch": "2317.tw", "n": "鴻海", "z": "-", "y": "225.5000", "o": "224.5000",
+            "h": "225.5000", "l": "220.0000", "v": "9164", "d": "20261223", "t": "10:46:35",
+            "b": "222.0000_221.5000_", "g": "114_91_", "a": "222.5000_223.0000_", "f": "217_362_",
+            "trade": {"t": "10:46:24", "v": 1, "z": "222.5000", "ft": 20}, **overrides,
+        }
+        quote = TwseMisRealtimeProvider().fetch_quotes(
+            ["2317.TWSE"], mock_response_json={"msgArray": [item]})["2317.TWSE"]
+        assert quote.last_price == expected
+        assert quote.change == (None if expected is None else round(expected - 225.5, 4))
+        assert ("last_price" in quote.source_meta.available_fields) is (expected is not None)
 
     def test_depth_tier_parser_empty(self):
         assert _parse_depth_tier(None, None) == []
