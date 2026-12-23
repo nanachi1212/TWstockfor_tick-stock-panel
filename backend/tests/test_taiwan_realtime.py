@@ -13,6 +13,7 @@ Tests all components strictly offline with simulated fixtures:
 from __future__ import annotations
 
 from datetime import date, datetime
+from types import SimpleNamespace
 
 from app.taiwan.enrichment.models import SourceMeta
 from app.taiwan.realtime import mis_provider as mis_provider_module
@@ -28,6 +29,7 @@ from app.taiwan.realtime.mis_provider import (
 from app.taiwan.realtime.models import (
     MarketStatus,
     RealtimeStatus,
+    TaiwanRealtimeQuote,
 )
 from app.taiwan.realtime.service import TaiwanRealtimeService
 from app.taiwan.realtime.yahoo_provider import (
@@ -457,6 +459,54 @@ class TestRealtimeCachingAndBatch:
         elapsed += 1
         svc.get_quotes(symbols)
         assert provider.fetch_quotes.call_count == 2
+
+    def test_older_answer_never_replaces_a_newer_price_of_the_day(self, monkeypatch):
+        """2026-12-23: MIS timeouts and rewound snapshots flipped prices back up to 20 minutes."""
+        def quote(source, at, price):
+            return TaiwanRealtimeQuote(
+                symbol="2330.TWSE", name="台積電", exchange="TWSE", last_price=price, prev_close=2090.0,
+                quote_time=at, trade_date=at.date(), market_status="open",
+                source_meta=SourceMeta(source=source, source_url="", fetched_at=at.isoformat(), trade_date=at.date(),
+                                       status="realtime" if source == "twse:mis" else "fallback",
+                                       is_realtime=source == "twse:mis"))
+
+        def at(hour, minute, second=0, day=23):
+            return datetime(2026, 12, day, hour, minute, second, tzinfo=TAIPEI_TZ)
+
+        clock = [at(10, 46, 40)]
+        monkeypatch.setattr("app.taiwan.realtime.service.taipei_now", lambda: clock[0])
+        official, delayed = [], []
+        svc = TaiwanRealtimeService(
+            mis_provider=SimpleNamespace(fetch_quotes=lambda symbols: official.pop(0)),
+            yahoo_provider=SimpleNamespace(fetch_quotes=lambda symbols: delayed.pop(0)))
+        svc.trading_calendar.add_trading_day(date(2026, 12, 23))
+
+        def ask():
+            return svc.get_quotes(["2330.TWSE"], force_refresh=True)["2330.TWSE"]
+
+        official.append({"2330.TWSE": quote("twse:mis", at(10, 46, 35), 2085.0)})
+        assert ask().last_price == 2085.0
+        # MIS times out: the delayed price is older, and the kept price says how old it is.
+        clock[0] = at(10, 48)
+        official.append({})
+        delayed.append({"2330.TWSE": quote("yahoo:chart", at(10, 28), 2070.0)})
+        kept = ask()
+        assert (kept.last_price, kept.source_meta.source, kept.source_meta.is_stale) == (2085.0, "twse:mis", True)
+        # MIS answers from an older snapshot.
+        official.append({"2330.TWSE": quote("twse:mis", at(10, 45), 2075.0)})
+        assert ask().last_price == 2085.0
+        # Anything later wins, whatever its source.
+        clock[0] = at(11, 10)
+        official.append({})
+        delayed.append({"2330.TWSE": quote("yahoo:chart", at(10, 50), 2095.0)})
+        assert ask().last_price == 2095.0
+        official.append({"2330.TWSE": quote("twse:mis", at(11, 9, 55), 2100.0)})
+        assert ask().last_price == 2100.0
+        # Yesterday's price never blocks today's answer.
+        clock[0] = at(9, 5, day=24)
+        svc.trading_calendar.add_trading_day(date(2026, 12, 24))
+        official.append({"2330.TWSE": quote("twse:mis", at(13, 30), 2110.0)})
+        assert ask().last_price == 2110.0
 
     def test_configurable_freshness_threshold(self):
         """Verify RealtimeFreshnessPolicy properly distinguishes MIS vs Yahoo thresholds."""

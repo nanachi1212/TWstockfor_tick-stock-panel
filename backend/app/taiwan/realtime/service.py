@@ -106,6 +106,17 @@ class TaiwanRealtimeService:
         status = RealtimeStatus.STALE.value if meta.status == RealtimeStatus.REALTIME.value else meta.status
         return replace(quote, source_meta=replace(meta, is_stale=True, is_realtime=False, status=status))
 
+    @staticmethod
+    def _supersedes(previous: TaiwanRealtimeQuote, new: TaiwanRealtimeQuote, today: date) -> bool:
+        """Whether an already delivered price of today is later than the one just fetched.
+
+        A slow MIS answers with older snapshots, or times out and leaves the ~20 min delayed
+        Yahoo price; neither may turn the shown price back.
+        """
+        if previous.last_price is None or previous.quote_time is None or previous.quote_time.date() != today:
+            return False
+        return new.quote_time is None or previous.quote_time > new.quote_time
+
     def get_quotes(
         self,
         symbols: list[TaiwanSymbol | str],
@@ -251,6 +262,11 @@ class TaiwanRealtimeService:
                     logger.debug("Daily fallback failed for %s: %s", ts.canonical, e)
 
         delivered_at = taipei_now()
+        with self._lock:
+            for sym, new in results.items():
+                _, previous = self._cache.get((sym, cur_market_status.value), (0.0, None))
+                if previous is not None and self._supersedes(previous, new, delivered_at.date()):
+                    results[sym] = previous
         quotes = {sym: self._quote_at(q, delivered_at, cur_market_status) for sym, q in (cache_hits | results).items()}
         with self._lock:
             expiry = time.monotonic() + self.cache_ttl_seconds
