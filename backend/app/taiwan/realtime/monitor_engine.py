@@ -354,7 +354,6 @@ class TaiwanMonitorEngine:
             if isinstance(signal, dict)
             and isinstance(signal.get("symbol"), str)
             and isinstance(signal.get("rank"), int)
-            and signal["rank"] <= 10
         }
         key = f"quant:{rule.rule_id}:{rule.symbol}"
         with self._state_lock:
@@ -408,7 +407,11 @@ class TaiwanMonitorEngine:
         self, signals: list[dict], session: str, *, available: bool = True,
         persist_events: Callable[[list[dict]], list[str] | None] | None = None,
     ) -> list[dict]:
-        """Evaluate symbol-specific Top 10 entry/exit rules from a verified live run."""
+        """Evaluate symbol-specific Top 10 entry/exit rules from a verified live run.
+
+        ``signals`` is the list itself (at most 10 names). Its ranks are market-wide, and the
+        list skips names whose trend is not positive, so a listed name can rank 11th or lower.
+        """
         if not available:
             return []
         ranked = {
@@ -417,7 +420,6 @@ class TaiwanMonitorEngine:
             if isinstance(signal, dict)
             and isinstance(signal.get("symbol"), str)
             and isinstance(signal.get("rank"), int)
-            and signal["rank"] <= 10
         }
         with self._rules_lock:
             rules = [
