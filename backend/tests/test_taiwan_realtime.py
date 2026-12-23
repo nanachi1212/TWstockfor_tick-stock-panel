@@ -465,6 +465,7 @@ class TestRealtimeCachingAndBatch:
         def quote(source, at, price):
             return TaiwanRealtimeQuote(
                 symbol="2330.TWSE", name="台積電", exchange="TWSE", last_price=price, prev_close=2090.0,
+                open=None, high=None, low=None, change=None, change_pct=None, volume=None, amount=None,
                 quote_time=at, trade_date=at.date(), market_status="open",
                 source_meta=SourceMeta(source=source, source_url="", fetched_at=at.isoformat(), trade_date=at.date(),
                                        status="realtime" if source == "twse:mis" else "fallback",
