@@ -38,7 +38,7 @@ const FACTORS: Array<[key: string, short: string, reason: string]> = [
 /** 每個模型自己的歷史測試結果，不能套用在別的模型上。 */
 const MODEL_EVIDENCE: Record<string, string> = {
   'tw-eod-momentum': '歷史測試（2016 至 2026-08，扣除交易成本）：這個排序的前 10 名持有 20 個交易日，44% 賺錢，最差的一成虧損超過 21%；平均報酬靠少數大漲股拉高。',
-  'tw-eod-trend-revenue': '歷史測試（2005 至 2015 年上市股票，扣除交易成本）：這個排序的前 10 名持有 20 個交易日，52% 賺錢，最差的一成虧損超過 8%。將近一半仍會虧損，歷史統計不保證未來。',
+  'tw-eod-trend-revenue': '歷史測試（2005 至 2015 年上市股票，扣除交易成本）：這個排序的前 10 名持有 20 個交易日，52% 賺錢，最差的一成虧損超過 8%；2026 年 8 至 12 月則是 41% 賺錢。將近一半仍會虧損，歷史統計不保證未來。',
 }
 
 function modelFactors(signal: Pick<TaiwanLiveQuantSignal, 'feature_percentiles'>) {
@@ -62,7 +62,6 @@ function tradingFacts(features: Record<string, unknown> | undefined): string[] {
 export function selectionReasons(signal: Pick<TaiwanLiveQuantSignal, 'feature_percentiles'>): string[] {
   return modelFactors(signal)
     .filter(([key]) => (finite(signal.feature_percentiles[key]) ?? 0) >= 0.7)
-    .slice(0, 3)
     .map(([, , reason]) => reason)
 }
 
@@ -189,6 +188,7 @@ export function TodaySelection({ symbol, onResearchContext }: { symbol?: string;
         </div>
         <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs">
           <span>排名 #{ranked.rank}</span><span>分數 {formatPct(ranked.score, 1)}</span>
+          <span className="text-muted">因子百分位</span>
           {modelFactors(ranked).map(([key, short]) => (
             <span key={key} className="text-secondary">{short} {formatPct(finite(ranked.feature_percentiles[key]))}</span>
           ))}

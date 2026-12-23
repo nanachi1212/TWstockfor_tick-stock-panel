@@ -2,12 +2,14 @@
 
 此流程記錄當時實際執行的 EOD 訊號，所有模型均為 **experimental live / unvalidated**。
 
-每日名單、分數、提醒與簡報使用 `PRIMARY_LIVE_MODEL`（`tw-eod-momentum` v1）。
-`SHADOW_LIVE_MODELS`（`tw-eod-trend-revenue` v1，三個價格趨勢因子加兩個月營收因子）
+每日名單、分數、提醒與簡報使用 `PRIMARY_LIVE_MODEL`（`tw-eod-trend-revenue` v1，三個價格趨勢因子加兩個月營收因子）。
+`SHADOW_LIVE_MODELS`（`tw-eod-momentum` v1，切換前的正式模型）
 在正式模型的凍結、成績、提醒與執行紀錄都存檔之後才執行，只供比較，失敗時不影響正式結果。
-它沿用正式模型的當日證據，另外補上更早的行情、公司行動與月營收。
+兩個模型共用同一份當日證據；趨勢加營收模型另外補上更早的行情、公司行動與月營收，
+任一項補不齊時當天不產生正式名單，由晚間排程與開機補跑重試。
 因子定義、開發期證據、評估結果與下一次判定條件見
-`docs/archive/live-trend-quality-preregistration.md`。更換正式模型必須依該文件的條件。
+`docs/archive/live-trend-quality-preregistration.md`，切換依據見
+`docs/archive/pre-2016-selection-validation.md`。之後更換正式模型必須先登記條件再評估。
 Historical Primary OOS 仍因普通股 subtype 缺少 authoritative as-of 證據而 blocked；
 本流程不解除該限制，也不宣稱已驗證績效。
 
@@ -56,18 +58,20 @@ TWSE、TPEx 必須都有交易證據；unknown weekday 或矛盾證據會 blocke
 這是 current live contract，不能進入 Historical admission/training 或歷史 factor storage。
 
 重用 B2 Factor Panel 的當日計算、PIT adjustment、eligibility 數值門檻與既有
-deterministic percentile 函式。v1 是預先固定的 5/20/60-session momentum 等權排名，
+deterministic percentile 函式。`tw-eod-momentum` 是預先固定的 5/20/60-session momentum 等權排名，
 沒有使用未驗證 OOS 的 fitted weights、IC 或 validation threshold。
 至少 61 個連續已確認交易 session、ADV20 至少 1 千萬 TWD；三個 ranking features
 均須可用。rank score 至少 0.7 且 20-session momentum > 0，最多 10 檔，允許 0 檔。
+`tw-eod-trend-revenue` 需要至少 241 個連續交易 session 與已公布的月營收，五個因子等權，
+rank score 門檻與檔數相同，趨勢條件是 120-session 風險調整動能 > 0。
 缺值不參與排名，不製造 confidence、probability、industry 或 risk assessment。
 
-正式模型讀取最近 200 個自然日作為有界 raw history，對照模型再往前補到 400 個自然日；
+`tw-eod-momentum` 讀取最近 200 個自然日作為有界 raw history，`tw-eod-trend-revenue` 再往前補到 400 個自然日；
 feature horizon 本身仍按已確認交易 session，不是自然日。無法證明窗口完整時 blocked 或排除該標的。歷史 worker 不是執行先決條件；
 既有當期 raw observations 與可選的已確認 calendar evidence 可直接使用。
 
 所有既有官方公司行動來源必須完成所需期間的查詢；空 events store 不算 completeness。
-正式模型的 200 日期間每次重新查詢；對照模型較早的期間讀取本機已驗證的官方快照，沒有可用快照時才查詢官方來源。
+最近 200 日期間每次重新查詢；更早的期間讀取本機已驗證的官方快照，沒有可用快照時才查詢官方來源。
 不支援或不完整事件仍由既有復權契約判定 data_insufficient。
 缺少 index history 時 regime 只報有證據的 breadth，標記 partial；
 全部缺少時 regime 為 null/data_insufficient，不能把預設 neutral 誤報成有效風險判斷。

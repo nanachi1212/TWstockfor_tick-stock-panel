@@ -71,10 +71,10 @@ describe('TodaySelection', () => {
       features: [{ symbol: signals[0].symbol, low_volatility_60d: -0.0123, adv20_twd: 45_000_000 }],
     } })
     renderSelection()
-    expect(await screen.findByText('股價接近一年高點、半年漲勢穩定、月營收接近一年新高')).toBeInTheDocument()
+    expect(await screen.findByText('股價接近一年高點、半年漲勢穩定、月營收接近一年新高、營收成長加速')).toBeInTheDocument()
     expect(screen.getByText(/接近高點 95\.0%、.*營收加速 72\.0%/)).toBeInTheDocument()
     expect(screen.getByText('60D 波動 1.2%、20D 日均成交額 45 百萬')).toBeInTheDocument()
-    expect(screen.getByText(/52% 賺錢/)).toBeInTheDocument()
+    expect(screen.getByText(/52% 賺錢.*41% 賺錢/)).toBeInTheDocument()
     expect(screen.queryByText(/44% 賺錢/)).not.toBeInTheDocument()
   })
 
