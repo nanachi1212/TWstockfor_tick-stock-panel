@@ -34,6 +34,9 @@ logger = logging.getLogger(__name__)
 # Canonical close time for Taiwan market (13:30 Taipei)
 _MARKET_CLOSE_TIME = dt_time(13, 30, 0)
 
+# Yahoo runs at least 15 minutes behind, so it cannot improve on a price younger than this.
+_YAHOO_DELAY_SECONDS = 900.0
+
 
 class TaiwanRealtimeService:
     """Thread-safe Real-time Quotation Service with 3-level Fallback Chain."""
@@ -184,7 +187,17 @@ class TaiwanRealtimeService:
             q.market_status = cur_market_status.value
             results[sym] = q
 
-        missing_after_primary = [ts for ts in to_fetch if ts.canonical not in results]
+        missing_after_primary = []
+        with self._lock:
+            for ts in to_fetch:
+                if ts.canonical in results:
+                    continue
+                _, previous = self._cache.get((ts.canonical, cur_market_status.value), (0.0, None))
+                if (previous is not None and previous.last_price is not None and previous.quote_time is not None
+                        and (now_tpe - previous.quote_time).total_seconds() < _YAHOO_DELAY_SECONDS):
+                    results[ts.canonical] = previous  # Its age is judged again on delivery.
+                else:
+                    missing_after_primary.append(ts)
 
         # 3. Secondary Provider: Yahoo Finance
         if missing_after_primary:
