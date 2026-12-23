@@ -13,6 +13,9 @@ Tests all components strictly offline with simulated fixtures:
 from __future__ import annotations
 
 from datetime import date, datetime
+from types import SimpleNamespace
+
+import pytest
 
 from app.taiwan.enrichment.models import SourceMeta
 from app.taiwan.realtime import mis_provider as mis_provider_module
@@ -28,6 +31,7 @@ from app.taiwan.realtime.mis_provider import (
 from app.taiwan.realtime.models import (
     MarketStatus,
     RealtimeStatus,
+    TaiwanRealtimeQuote,
 )
 from app.taiwan.realtime.service import TaiwanRealtimeService
 from app.taiwan.realtime.yahoo_provider import (
@@ -169,6 +173,29 @@ class TestTwseMisProviderParsing:
 
         assert q.quote_time == datetime(2026, 8, 28, 13, 30, 0, tzinfo=TAIPEI_TZ)
         assert q.source_meta.source == "twse:mis"
+
+    @pytest.mark.parametrize("overrides,expected", [
+        ({}, 222.5),
+        ({"z": "222.0000"}, 222.0),  # A match in this snapshot wins.
+        ({"trade": None}, None),
+        ({"v": "0"}, None),
+        ({"trade": {"t": "13:30:00", "v": 1, "z": "222.5000"}}, None),  # Later than the snapshot.
+        ({"trade": {"t": "10:46:24", "v": 1, "z": "248.0000"}}, None),  # Outside today's range.
+        ({"trade": {"t": "10:46:24", "v": 1, "z": "-"}}, None),
+    ])
+    def test_price_between_matches_comes_from_the_latest_trade(self, overrides, expected):
+        """2026-12-23 10:46: MIS sent z='-' for 85 of 90 listed names while they were trading."""
+        item = {
+            "c": "2317", "ch": "2317.tw", "n": "鴻海", "z": "-", "y": "225.5000", "o": "224.5000",
+            "h": "225.5000", "l": "220.0000", "v": "9164", "d": "20261223", "t": "10:46:35",
+            "b": "222.0000_221.5000_", "g": "114_91_", "a": "222.5000_223.0000_", "f": "217_362_",
+            "trade": {"t": "10:46:24", "v": 1, "z": "222.5000", "ft": 20}, **overrides,
+        }
+        quote = TwseMisRealtimeProvider().fetch_quotes(
+            ["2317.TWSE"], mock_response_json={"msgArray": [item]})["2317.TWSE"]
+        assert quote.last_price == expected
+        assert quote.change == (None if expected is None else round(expected - 225.5, 4))
+        assert ("last_price" in quote.source_meta.available_fields) is (expected is not None)
 
     def test_depth_tier_parser_empty(self):
         assert _parse_depth_tier(None, None) == []
@@ -457,6 +484,60 @@ class TestRealtimeCachingAndBatch:
         elapsed += 1
         svc.get_quotes(symbols)
         assert provider.fetch_quotes.call_count == 2
+
+    def test_older_answer_never_replaces_a_newer_price_of_the_day(self, monkeypatch):
+        """2026-12-23: MIS timeouts and rewound snapshots flipped prices back up to 20 minutes."""
+        def quote(source, at, price):
+            return TaiwanRealtimeQuote(
+                symbol="2330.TWSE", name="台積電", exchange="TWSE", last_price=price, prev_close=2090.0,
+                open=None, high=None, low=None, change=None, change_pct=None, volume=None, amount=None,
+                quote_time=at, trade_date=at.date(), market_status="open",
+                source_meta=SourceMeta(source=source, source_url="", fetched_at=at.isoformat(), trade_date=at.date(),
+                                       status="realtime" if source == "twse:mis" else "fallback",
+                                       is_realtime=source == "twse:mis"))
+
+        def at(hour, minute, second=0, day=23):
+            return datetime(2026, 12, day, hour, minute, second, tzinfo=TAIPEI_TZ)
+
+        clock = [at(10, 46, 40)]
+        monkeypatch.setattr("app.taiwan.realtime.service.taipei_now", lambda: clock[0])
+        official, delayed = [], []
+        svc = TaiwanRealtimeService(
+            mis_provider=SimpleNamespace(fetch_quotes=lambda symbols: official.pop(0)),
+            yahoo_provider=SimpleNamespace(fetch_quotes=lambda symbols: delayed.pop(0)))
+        svc.trading_calendar.add_trading_day(date(2026, 12, 23))
+
+        def ask():
+            return svc.get_quotes(["2330.TWSE"], force_refresh=True)["2330.TWSE"]
+
+        official.append({"2330.TWSE": quote("twse:mis", at(10, 46, 35), 2085.0)})
+        assert ask().last_price == 2085.0
+        # MIS times out: Yahoo cannot be newer yet, so nobody waits for it.
+        clock[0] = at(10, 48)
+        official.append({})
+        assert ask().last_price == 2085.0  # An unwanted Yahoo request would pop an empty list.
+        assert svc.provider_requests == 2
+        # Later Yahoo is asked, is still older, and the kept price says how old it is.
+        clock[0] = at(11, 5)
+        official.append({})
+        delayed.append({"2330.TWSE": quote("yahoo:chart", at(10, 45), 2070.0)})
+        kept = ask()
+        assert (kept.last_price, kept.source_meta.source, kept.source_meta.is_stale) == (2085.0, "twse:mis", True)
+        # MIS answers from an older snapshot.
+        official.append({"2330.TWSE": quote("twse:mis", at(10, 45), 2075.0)})
+        assert ask().last_price == 2085.0
+        # Anything later wins, whatever its source.
+        clock[0] = at(11, 10)
+        official.append({})
+        delayed.append({"2330.TWSE": quote("yahoo:chart", at(10, 50), 2095.0)})
+        assert ask().last_price == 2095.0
+        official.append({"2330.TWSE": quote("twse:mis", at(11, 9, 55), 2100.0)})
+        assert ask().last_price == 2100.0
+        # Yesterday's price never blocks today's answer.
+        clock[0] = at(9, 5, day=24)
+        svc.trading_calendar.add_trading_day(date(2026, 12, 24))
+        official.append({"2330.TWSE": quote("twse:mis", at(13, 30), 2110.0)})
+        assert ask().last_price == 2110.0
 
     def test_configurable_freshness_threshold(self):
         """Verify RealtimeFreshnessPolicy properly distinguishes MIS vs Yahoo thresholds."""

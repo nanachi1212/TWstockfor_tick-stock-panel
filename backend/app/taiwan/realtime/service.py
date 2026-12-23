@@ -34,6 +34,9 @@ logger = logging.getLogger(__name__)
 # Canonical close time for Taiwan market (13:30 Taipei)
 _MARKET_CLOSE_TIME = dt_time(13, 30, 0)
 
+# Yahoo runs at least 15 minutes behind, so it cannot improve on a price younger than this.
+_YAHOO_DELAY_SECONDS = 900.0
+
 
 class TaiwanRealtimeService:
     """Thread-safe Real-time Quotation Service with 3-level Fallback Chain."""
@@ -106,6 +109,17 @@ class TaiwanRealtimeService:
         status = RealtimeStatus.STALE.value if meta.status == RealtimeStatus.REALTIME.value else meta.status
         return replace(quote, source_meta=replace(meta, is_stale=True, is_realtime=False, status=status))
 
+    @staticmethod
+    def _supersedes(previous: TaiwanRealtimeQuote, new: TaiwanRealtimeQuote, today: date) -> bool:
+        """Whether an already delivered price of today is later than the one just fetched.
+
+        A slow MIS answers with older snapshots, or times out and leaves the ~20 min delayed
+        Yahoo price; neither may turn the shown price back.
+        """
+        if previous.last_price is None or previous.quote_time is None or previous.quote_time.date() != today:
+            return False
+        return new.quote_time is None or previous.quote_time > new.quote_time
+
     def get_quotes(
         self,
         symbols: list[TaiwanSymbol | str],
@@ -173,7 +187,17 @@ class TaiwanRealtimeService:
             q.market_status = cur_market_status.value
             results[sym] = q
 
-        missing_after_primary = [ts for ts in to_fetch if ts.canonical not in results]
+        missing_after_primary = []
+        with self._lock:
+            for ts in to_fetch:
+                if ts.canonical in results:
+                    continue
+                _, previous = self._cache.get((ts.canonical, cur_market_status.value), (0.0, None))
+                if (previous is not None and previous.last_price is not None and previous.quote_time is not None
+                        and (now_tpe - previous.quote_time).total_seconds() < _YAHOO_DELAY_SECONDS):
+                    results[ts.canonical] = previous  # Its age is judged again on delivery.
+                else:
+                    missing_after_primary.append(ts)
 
         # 3. Secondary Provider: Yahoo Finance
         if missing_after_primary:
@@ -251,6 +275,11 @@ class TaiwanRealtimeService:
                     logger.debug("Daily fallback failed for %s: %s", ts.canonical, e)
 
         delivered_at = taipei_now()
+        with self._lock:
+            for sym, new in results.items():
+                _, previous = self._cache.get((sym, cur_market_status.value), (0.0, None))
+                if previous is not None and self._supersedes(previous, new, delivered_at.date()):
+                    results[sym] = previous
         quotes = {sym: self._quote_at(q, delivered_at, cur_market_status) for sym, q in (cache_hits | results).items()}
         with self._lock:
             expiry = time.monotonic() + self.cache_ttl_seconds
