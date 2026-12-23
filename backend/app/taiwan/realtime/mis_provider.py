@@ -11,6 +11,8 @@ Semantics & Boundary Clarification:
   - Unit Semantics:
       * Cumulative volume 'v' is in LOTS (張) -> Deterministically multiplied by 1,000 to SHARES.
       * Depth order volumes 'g' (bids) and 'f' (asks) are in LOTS -> Multiplied by 1,000 to SHARES.
+  - Last price: 'z' is filled only in the snapshot that carries a match and is '-' in between;
+      'trade' keeps the session's latest match ({"t": "10:46:24", "v": 1, "z": "222.5000"}).
   - Price Limits: Includes 5-tier order book (bids/asks).
 """
 from __future__ import annotations
@@ -56,6 +58,26 @@ def _safe_float(val: Any) -> float | None:
         return float(str(val).replace(",", "").strip())
     except ValueError:
         return None
+
+
+def _last_price(item: dict[str, Any]) -> float | None:
+    """The latest match: 'z', else the match MIS keeps in 'trade' between matches.
+
+    'trade' has no date of its own, so it counts only when it fits this snapshot: volume was
+    traded, it is not later than the snapshot, and it lies within the session's range.
+    """
+    price = _safe_float(item.get("z"))
+    trade = item.get("trade")
+    if price is not None or not isinstance(trade, dict):
+        return price
+    price = _safe_float(trade.get("z"))
+    low, high = _safe_float(item.get("l")), _safe_float(item.get("h"))
+    if price is None or low is None or high is None or not low <= price <= high:
+        return None
+    if not (_safe_float(item.get("v")) or 0) > 0:
+        return None
+    traded_at, snapshot_at = str(trade.get("t") or ""), str(item.get("t") or "")
+    return price if len(traded_at) == len(snapshot_at) == 8 and traded_at <= snapshot_at else None
 
 
 def _parse_depth_tier(
@@ -132,7 +154,7 @@ class TwseMisRealtimeProvider:
                 continue
 
             name = item.get("n") or item.get("nf") or canonical
-            last_price = _safe_float(item.get("z"))
+            last_price = _last_price(item)
             prev_close = _safe_float(item.get("y"))
             open_p = _safe_float(item.get("o"))
             high_p = _safe_float(item.get("h"))
