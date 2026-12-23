@@ -7,6 +7,7 @@ parser's first-row change is not trusted and missing values never become 0.
 """
 from __future__ import annotations
 
+import logging
 import os
 import tempfile
 import threading
@@ -25,6 +26,7 @@ _SCHEMA = pl.Schema({
     "retrieved_at": pl.String,
 })
 _LOCK = threading.Lock()
+logger = logging.getLogger(__name__)
 
 
 def _default_path() -> Path:
@@ -94,6 +96,35 @@ class TaiwanBenchmarkStore:
             } for r in rows], schema=_SCHEMA,
         )
         return self.write(frame)
+
+    def taiex_closes(self, sessions: list[date], fetch_json=None) -> pl.DataFrame:
+        """Stored TAIEX closes of these sessions; months with a missing one are read from TWSE first.
+
+        A session TWSE does not answer for stays absent. The caller decides whether the window is usable.
+        """
+        from app.taiwan.enrichment.index import TaiwanIndexProvider
+        from app.taiwan.institutional_margin_refresh import _fetch_json_with_retry
+
+        def stored() -> pl.DataFrame:
+            return self.read().filter(
+                (pl.col("symbol") == "TAIEX") & pl.col("date").is_in(sessions) & (pl.col("close") > 0),
+            ).select("date", "close", "source").sort("date")
+
+        rows = stored()
+        missing = sorted(set(sessions) - set(rows["date"].to_list()))
+        if not missing:
+            return rows
+        fetch, provider = fetch_json or _fetch_json_with_retry, TaiwanIndexProvider()
+        for month in sorted({day.replace(day=1) for day in missing}):
+            url = provider.TWSE_MONTHLY_URL.format(day=month)
+            try:
+                report = fetch(url)
+                points = [point for day in missing if day.replace(day=1) == month
+                          for point in provider.parse_taiex_monthly(report, day, url)]
+                self._write_indices(points, taipei_now().isoformat())
+            except Exception as exc:
+                logger.warning("TAIEX month %s unavailable: %s", f"{month:%Y-%m}", type(exc).__name__)
+        return stored()
 
     def refresh(self, fetch_json=None, *, target_date: date | None = None,
                 symbols: tuple[str, ...] | None = None) -> dict[str, Any]:

@@ -180,6 +180,9 @@ def test_daily_decimal_conversion_benchmark_unavailable_and_recheck_conflict(tmp
     assert rows[0].excess_pct is None
     assert rows[0].benchmark_reason == "benchmark_not_persisted_in_live_ledger"
     assert rows[0].market_regime is None
+    snapshot["regime"]["status"] = "verified"
+    run["snapshot_hash"] = canonical_hash(snapshot)
+    assert lab._daily_rows(run)[0].market_regime == "neutral"
     run["audit_status"] = "conflict"
     assert all(row.status == "unavailable" for row in lab._daily_rows(run))
 

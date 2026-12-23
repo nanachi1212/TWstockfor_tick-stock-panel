@@ -12,6 +12,7 @@ const SLICES = [
   ['source', 'Selection source'], ['exchange', 'TWSE / TPEX'], ['industry', '產業'],
   ['market_regime', '市場環境'], ['liquidity_bucket', '流動性分組'], ['risk_status', '風險 gate'],
 ] as const
+const REGIME_LABELS: Record<string, string> = { risk_on: '偏多', neutral: '中性', risk_off: '偏空' }
 const pct = (value: number | null) => value === null ? '樣本不足或不可用' : `${value.toFixed(2)}%`
 const basis = (value: string) => value === 'next_open' ? '下一交易日開盤' : '訊號日參考收盤'
 
@@ -76,7 +77,7 @@ export function StrategyLab() {
     <section aria-label="切片篩選" className="flex flex-wrap items-end gap-3 rounded-xl border border-border bg-card p-4">
       <label className="text-xs">Minimum sample<select aria-label="Minimum sample" value={filters.minimum_sample} onChange={e => updateFilter('minimum_sample', Number(e.target.value))} className="mt-1 block rounded border border-border bg-background p-2">{[5, 10, 20, 30, 50].map(n => <option key={n} value={n}>{n}</option>)}</select></label>
       <label className="max-w-72 text-xs">策略<select aria-label="策略篩選" value={filters.strategy_key ?? ''} onChange={e => updateFilter('strategy_key', e.target.value)} className="mt-1 block max-w-full rounded border border-border bg-background p-2"><option value="">全部策略</option>{data?.strategy_options.map(item => <option key={item.key} value={item.key}>{item.source}，{item.strategy_name}，{item.key.slice(0, 8)}</option>)}</select></label>
-      {SLICES.map(([key, label]) => <label key={key} className="text-xs">{label}<select aria-label={label} value={filters[key] ?? ''} disabled={!data?.filter_options[key]?.length} onChange={e => updateFilter(key, e.target.value)} className="mt-1 block rounded border border-border bg-background p-2 disabled:opacity-50"><option value="">{data?.filter_options[key]?.length ? '全部' : '未儲存可驗證背景'}</option>{data?.filter_options[key]?.map(value => <option key={value} value={value}>{value}</option>)}</select></label>)}
+      {SLICES.map(([key, label]) => <label key={key} className="text-xs">{label}<select aria-label={label} value={filters[key] ?? ''} disabled={!data?.filter_options[key]?.length} onChange={e => updateFilter(key, e.target.value)} className="mt-1 block rounded border border-border bg-background p-2 disabled:opacity-50"><option value="">{data?.filter_options[key]?.length ? '全部' : '未儲存可驗證背景'}</option>{data?.filter_options[key]?.map(value => <option key={value} value={value}>{key === 'market_regime' ? REGIME_LABELS[value] ?? value : value}</option>)}</select></label>)}
       <p className="w-full text-xs text-muted-foreground">每個 horizon 及切片各自檢查 N ≥ {filters.minimum_sample}；pending / unavailable 排除於命中率分母，未四捨五入 return &gt; 0 才算命中。超額報酬只計入同期 benchmark 可用的配對樣本，另列 N。</p>
     </section>
     {(overview.isLoading || overview.isPlaceholderData) && <p role="status">載入策略觀察…</p>}

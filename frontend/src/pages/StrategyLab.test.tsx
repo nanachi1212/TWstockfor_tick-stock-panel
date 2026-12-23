@@ -53,6 +53,17 @@ describe('Strategy Lab forward experiments', () => {
     expect(screen.queryByText('最佳策略')).not.toBeInTheDocument()
   })
 
+  it('names the stored market regimes in Chinese and still filters by the stored value', async () => {
+    const data = overview()
+    vi.mocked(api.strategyLab).mockResolvedValue({ ...data, filter_options: { ...data.filter_options, market_regime: ['risk_off', 'risk_on'] } })
+    mount()
+    await screen.findByRole('table', { name: '策略總覽' })
+    const select = screen.getByLabelText('市場環境')
+    expect(within(select).getByRole('option', { name: '偏空' })).toHaveValue('risk_off')
+    fireEvent.change(select, { target: { value: 'risk_on' } })
+    await waitFor(() => expect(api.strategyLab).toHaveBeenLastCalledWith(expect.objectContaining({ market_regime: 'risk_on' })))
+  })
+
   it('passes filters and minimum sample to the server and disables missing persisted context', async () => {
     mount()
     await screen.findByRole('table', { name: '策略總覽' })

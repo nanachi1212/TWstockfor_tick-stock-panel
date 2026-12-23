@@ -73,7 +73,9 @@ feature horizon 本身仍按已確認交易 session，不是自然日。無法�
 所有既有官方公司行動來源必須完成所需期間的查詢；空 events store 不算 completeness。
 最近 200 日期間每次重新查詢；更早的期間讀取本機已驗證的官方快照，沒有可用快照時才查詢官方來源。
 不支援或不完整事件仍由既有復權契約判定 data_insufficient。
-缺少 index history 時 regime 只報有證據的 breadth，標記 partial；
+regime 只是當日市場背景，不參與排名。它用最近 60 個交易日的加權指數收盤（趨勢與波動）加上 breadth；
+缺的指數收盤由證交所月報補齊，60 日連續且 breadth 可用時標記 verified，成交值分項因指數資料沒有成交值而不計分。
+指數缺任何一日時不縮短窗口，只報有證據的 breadth，標記 partial；
 全部缺少時 regime 為 null/data_insufficient，不能把預設 neutral 誤報成有效風險判斷。
 
 ### 不可變事件與 hash

@@ -28,7 +28,7 @@
 
 ## 切片、比較與明細
 
-可依 strategy、selection source、TWSE / TPEX 與保存的 risk status 篩選。industry、liquidity bucket 沒有正式保存背景時停用；Daily 的 regime 目前只保存 partial context，不能當 verified regime 切片，也不從今天的產業／流動性／大盤資料回填。
+可依 strategy、selection source、TWSE / TPEX 與保存的 risk status 篩選。industry、liquidity bucket 沒有正式保存背景時停用；Daily 的 regime 只有標記 verified 的名單才進入市場環境切片；較早的名單只存了 partial context，不列入，也不從今天的產業／流動性／大盤資料回填。
 
 勾選 2–4 個策略並排顯示客觀統計，以穩定 identity 排序，無 winner ranking。每個策略可展開逐筆觀察：symbol、signal date、entry、horizon、return、benchmark、excess、status、identity、snapshot id、as_of、outcome date 與 provenance，並可跳至該筆 Selection Review 或 Stock Detail。明細每頁 50 筆。
 

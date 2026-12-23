@@ -310,6 +310,47 @@ def test_current_and_historical_cannot_cross_admission_or_storage(inputs, tmp_pa
         training_matrix(panel.values, FeatureManifest("x"), {})
 
 
+def _index(inputs, step=1.0):
+    days = live_runner._regime_sessions(inputs.session_evidence, DAY)
+    return pl.DataFrame({"date": days, "close": [1000.0 + step * n for n in range(len(days))],
+                         "source": ["twse:MI_5MINS_HIST"] * len(days)})
+
+
+def test_unbroken_index_window_verifies_the_regime_without_touching_the_ranking(inputs):
+    before = build_live_batch(inputs, LiveModel()).snapshot
+    after = build_live_batch(replace(inputs, index=_index(inputs)), LiveModel()).snapshot
+
+    assert before["regime"]["status"] == "partial"
+    regime = after["regime"]
+    assert (regime["status"], regime["regime"], regime["as_of"]) == ("verified", "risk_on", DAY.isoformat())
+    votes = {c["name"]: (c["status"], c["vote"]) for c in regime["components"]}
+    assert votes["index_trend"] == ("ok", 1)
+    assert votes["realized_volatility"][0] == votes["breadth_above_ma20"][0] == "ok"
+    assert votes["turnover_trend"] == ("data_insufficient", 0)
+    for key in ("ranking", "signals", "feature_snapshot_hash", "raw_history_hash"):
+        assert after[key] == before[key]
+
+
+@pytest.mark.parametrize("dropped", [0, 30, -1])
+def test_index_window_with_a_missing_session_is_not_shortened(inputs, dropped):
+    index = _index(inputs)
+    broken = index.filter(pl.col("date") != index["date"].to_list()[dropped])
+
+    regime = build_live_batch(replace(inputs, index=broken), LiveModel()).snapshot["regime"]
+
+    assert regime["status"] == "partial" and "index_history" not in regime
+    assert {c["name"] for c in regime["components"] if c["status"] == "ok"} == {"breadth_above_ma20"}
+
+
+def test_unreadable_index_never_blocks_the_list(inputs, monkeypatch):
+    class Broken:
+        def taiex_closes(self, _sessions):
+            raise OSError("disk")
+
+    monkeypatch.setattr(live_runner, "TaiwanBenchmarkStore", Broken)
+    assert live_runner._market_index(inputs.session_evidence, DAY) is None
+
+
 def test_empty_selection_is_a_frozen_event_not_a_fabricated_top_ten(inputs, environment):
     ledger, source, _ = environment
     declining = inputs.history.with_columns(
