@@ -22,12 +22,29 @@ _worker: threading.Thread | None = None
 _worker_lock = threading.Lock()
 
 
+def _require_regulatory_evidence() -> None:
+    """Refresh expired official-event evidence, or stop before any rule is replaced.
+
+    Plans are withheld from every symbol while this evidence is expired or partial. After a
+    boot nothing else has refreshed it yet, and "unverified" must not clear the alerts.
+    """
+    from app.taiwan.events_service import get_event_service
+
+    service = get_event_service()
+    service.get_all_regulatory_and_official_events()  # no request while the snapshot is fresh
+    _events, status, _as_of = service.get_cached_regulatory_snapshot()
+    if status != "available":
+        raise RuntimeError(f"official regulatory evidence is {status}; Auto Watch rules kept")
+
+
 def sync_watchlist_plans() -> dict:
     """Evaluate only Taiwan watchlist symbols through the existing plan service."""
     from app.taiwan.realtime.monitor_engine import get_monitor_engine
 
     with _SYNC_LOCK:
         symbols = taiwan_symbols(row.get("symbol") for row in watchlist.list_symbols())
+        if symbols:
+            _require_regulatory_evidence()
         plans = BeginnerSelectionService().evaluate_symbols(symbols).candidates if symbols else []
         # Evaluation failure propagates before replacement, preserving the old rules.
         return get_monitor_engine().sync_plan_rules(plans)

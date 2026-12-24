@@ -65,6 +65,8 @@ def engine(tmp_path, monkeypatch):
     monkeypatch.setattr("app.taiwan.realtime.monitor_engine.taipei_now",
                         lambda: datetime(2026, 8, 31, 10, tzinfo=TAIPEI_TZ))
     monkeypatch.setattr(auto_watch, "watched_symbols", lambda: frozenset(instruments))
+    monkeypatch.setattr("app.taiwan.events_service.get_event_service",  # no network in tests
+                        lambda: _RegulatoryEvidence("available"))
     return TaiwanMonitorEngine(realtime_service=Mock(), storage_path=tmp_path / "rules.json")
 
 
@@ -392,6 +394,55 @@ def test_older_concurrent_sync_cannot_overwrite_newer_watchlist(engine, monkeypa
     older.join(timeout=5)
     newer.join(timeout=5)
     assert {rule.symbol for rule in engine.list_rules()} == {"8069.TPEX"}
+
+
+class _RegulatoryEvidence:
+    """Expired snapshot whose refresh ends in the given status."""
+
+    def __init__(self, refreshed_status):
+        self.status, self.refreshed_status = "unavailable", refreshed_status
+
+    def get_all_regulatory_and_official_events(self):
+        self.status = self.refreshed_status
+        return []
+
+    def get_cached_regulatory_snapshot(self):
+        return [], self.status, None
+
+
+def _sync_with_evidence(engine, monkeypatch, refreshed_status):
+    from app.services import watchlist
+    from app.taiwan import events_service
+    from app.taiwan.beginner_selection import BeginnerSelectionService
+
+    evidence = _RegulatoryEvidence(refreshed_status)
+
+    def evaluate(_self, symbols):
+        plan = candidate()
+        if evidence.status != "available":  # what the plan service does without this evidence
+            plan = plan.model_copy(update={"trade_plan": None})
+        return SimpleNamespace(candidates=[plan])
+
+    monkeypatch.setattr(events_service, "get_event_service", lambda: evidence)
+    monkeypatch.setattr(watchlist, "list_symbols", lambda: [{"symbol": "2330.TWSE"}])
+    monkeypatch.setattr(BeginnerSelectionService, "evaluate_symbols", evaluate)
+    monkeypatch.setattr("app.taiwan.realtime.monitor_engine.get_monitor_engine", lambda: engine)
+    return auto_watch.sync_watchlist_plans()
+
+
+def test_sync_refreshes_expired_regulatory_evidence_first(engine, monkeypatch):
+    engine.sync_plan_rules([candidate()])
+    assert _sync_with_evidence(engine, monkeypatch, "available") == {"created": 2, "removed": 2, "skipped": []}
+
+
+@pytest.mark.parametrize("status", ["partial", "unavailable"])
+def test_sync_keeps_rules_when_regulatory_evidence_stays_incomplete(engine, monkeypatch, status):
+    engine.sync_plan_rules([candidate()])
+    before = engine.storage_path.read_bytes()
+    with pytest.raises(RuntimeError, match=status):
+        _sync_with_evidence(engine, monkeypatch, status)
+    assert engine.storage_path.read_bytes() == before
+    assert len(engine.list_rules()) == 2
 
 
 def _wait_for_background_sync():
