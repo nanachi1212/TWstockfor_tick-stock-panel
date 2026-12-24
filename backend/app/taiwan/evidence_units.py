@@ -22,6 +22,16 @@ def twd_to_100m(amount: float | None) -> float | None:
     return None if amount is None else round(float(amount) / 1e8, 4)
 
 
+def twd_text(amount: float | None) -> str | None:
+    """TWD -> "12,608 億元", ready to copy. Given the bare number, models added their own comma and wrote
+    "1,260.80 億元" (ten times too small)."""
+    if amount is None:
+        return None
+    value = float(amount) / 1e8
+    decimals = 0 if abs(value) >= 1000 else 2 if abs(value) >= 1 else 4
+    return f"{value:,.{decimals}f} 億元"
+
+
 # Share-count fields of the beginner technical panel, by section.
 _PANEL_SHARE_FIELDS = {
     "volume": ("today_volume", "average_20d"),

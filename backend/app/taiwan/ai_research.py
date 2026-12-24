@@ -55,6 +55,7 @@ from app.taiwan.evidence_units import (
     TWD_100M_NOTE,
     shares_to_lots,
     signal_values_for_ai,
+    twd_text,
     twd_to_100m,
 )
 from app.taiwan.quant.live_contract import TrendRevenueModel
@@ -516,20 +517,20 @@ def build_evidence_registry(
                 "pb": ctx.fundamentals_context.pb,
                 "dividend_yield": ctx.fundamentals_context.dividend_yield,
                 "valuation_as_of": ctx.fundamentals_context.valuation_as_of,
-                "latest_monthly_revenue": twd_to_100m(ctx.fundamentals_context.latest_monthly_revenue),
+                "latest_monthly_revenue": twd_text(ctx.fundamentals_context.latest_monthly_revenue),
                 "monthly_revenue_mom": ctx.fundamentals_context.monthly_revenue_mom,
                 "monthly_revenue_yoy": ctx.fundamentals_context.monthly_revenue_yoy,
                 "latest_eps": ctx.fundamentals_context.latest_eps,
-                "operating_revenue": twd_to_100m(ctx.fundamentals_context.operating_revenue),
-                "gross_profit": twd_to_100m(ctx.fundamentals_context.gross_profit),
-                "operating_income": twd_to_100m(ctx.fundamentals_context.operating_income),
-                "net_income": twd_to_100m(ctx.fundamentals_context.net_income),
+                "operating_revenue": twd_text(ctx.fundamentals_context.operating_revenue),
+                "gross_profit": twd_text(ctx.fundamentals_context.gross_profit),
+                "operating_income": twd_text(ctx.fundamentals_context.operating_income),
+                "net_income": twd_text(ctx.fundamentals_context.net_income),
                 "units": f"dividend_yield、monthly_revenue_mom、monthly_revenue_yoy 皆為{_PCT_VALUES}；"
                          "pe、pb、dividend_yield 的資料日為 valuation_as_of。"
                          "latest_monthly_revenue、monthly_revenue_mom、monthly_revenue_yoy 屬於 revenue_month 那個月；"
                          "latest_eps、operating_revenue、gross_profit、operating_income、net_income 是 eps_quarter "
                          "單一季的數字，不是全年或累計，也不屬於 revenue_month。"
-                         f"latest_eps 為元；營收與獲利金額{TWD_100M_NOTE}。",
+                         "latest_eps 為元；營收與獲利金額已含單位「億元」，數字與逗號原樣照抄，不可換算或移動小數點。",
             }
             registry_keys.update([
                 "fundamentals_context.revenue_month", "fundamentals_context.eps_quarter", "fundamentals_context.pe",
