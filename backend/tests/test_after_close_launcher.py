@@ -160,6 +160,9 @@ class AfterCloseLauncherTests(unittest.TestCase):
         from xml.sax.saxutils import escape
 
         script = INSTALLER.read_text(encoding="ascii")
+        # A windowed console can be closed by the user, which stops the backend.
+        self.assertIn("$arguments = '--headless ", script)
+        self.assertIn("Escape($ConsoleHost.FullName)", script)
         xml = script.split('$taskXml = @"\n', 1)[1].split('\n"@', 1)[0]
         variables = {
             "boundary": "2026-11-24T16:35:00+08:00",

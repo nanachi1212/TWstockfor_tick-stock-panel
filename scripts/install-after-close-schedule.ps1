@@ -56,8 +56,10 @@ $boundary = "${todayInTaipei}T16:35:00+08:00"
 $catchupBoundary = "${todayInTaipei}T19:30:00+08:00"
 $lateBoundary = "${todayInTaipei}T23:00:00+08:00"
 $userSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-$arguments = '-NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "{0}" -DataDir "{1}"' -f $Runner, $Store.FullName
-$commandXml = [Security.SecurityElement]::Escape($PowerShell.FullName)
+# A hidden window can still show up in Windows Terminal, and closing it stops the backend. Headless has no window.
+$ConsoleHost = Get-Item -LiteralPath "$env:SystemRoot\System32\conhost.exe"
+$arguments = '--headless "{0}" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{1}" -DataDir "{2}"' -f $PowerShell.FullName, $Runner, $Store.FullName
+$commandXml = [Security.SecurityElement]::Escape($ConsoleHost.FullName)
 $argumentsXml = [Security.SecurityElement]::Escape($arguments)
 $rootXml = [Security.SecurityElement]::Escape($Root)
 $taskXml = @"
