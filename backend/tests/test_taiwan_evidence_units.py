@@ -18,7 +18,12 @@ from app.taiwan.daily_brief_models import (
     WatchlistFactItem,
 )
 from app.taiwan.daily_brief_service import _prompt_facts
-from app.taiwan.evidence_units import shares_to_lots, signal_values_for_ai, technical_panel_for_ai
+from app.taiwan.evidence_units import (
+    shares_to_lots,
+    signal_values_for_ai,
+    technical_panel_for_ai,
+    twd_text,
+)
 from app.taiwan.research_context import (
     EvidenceMeta,
     FundamentalsContextEvidence,
@@ -74,7 +79,7 @@ def test_research_evidence_is_sent_in_lots_and_hundred_millions():
     assert payload["margin_context"]["short_margin_ratio"] == 0.09
     assert payload["ownership_context"]["securities_lending_latest_volume"] == 1000.0
     assert payload["market_context"]["market_turnover"] == 4123.4568
-    assert payload["fundamentals_context"]["latest_monthly_revenue"] == 5619.0654
+    assert payload["fundamentals_context"]["latest_monthly_revenue"] == "5,619 億元"
     assert payload["fundamentals_context"]["latest_eps"] == 29.43
     industry = payload["industry_context"]
     assert (industry["turnover_share"], industry["relative_strength_5d"], industry["relative_strength_20d"]) == (41.23, -4.7, 12.0)
@@ -165,3 +170,14 @@ def test_daily_brief_prompt_uses_lots_without_changing_the_saved_brief():
 def test_a_single_share_is_not_rounded_to_zero():
     assert shares_to_lots(1) == 0.001
     assert shares_to_lots(None) is None
+
+
+@pytest.mark.parametrize(("amount", "text"), [
+    (1_260_797_330_000, "12,608 億元"),  # the bare number came back as "1,260.80 億元"
+    (90_900_000_000, "909.00 億元"),
+    (6_376_123_456, "63.76 億元"),
+    (-12_345_678, "-0.1235 億元"),
+    (None, None),
+])
+def test_money_is_sent_as_text_ready_to_copy(amount, text):
+    assert twd_text(amount) == text
