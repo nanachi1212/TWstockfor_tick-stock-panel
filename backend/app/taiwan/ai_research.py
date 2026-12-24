@@ -43,6 +43,7 @@ from app.services.ai_provider import (
     generate_ai_text,
     generate_structured_ai_text,
     snapshot_ai_provider_config,
+    widest_output_budget,
 )
 from app.taiwan.abnormal_diagnostics import (
     TaiwanAbnormalDiagnosticItem,
@@ -108,7 +109,7 @@ async def _shared_provider_response(
                 messages,
                 truncated_retry_message=truncated_retry_message,
                 temperature=0.1,
-                max_tokens=3500,
+                max_tokens=widest_output_budget(messages, 3500, config_snapshot),
                 timeout=current_ai_request_timeout(),
                 config_snapshot=config_snapshot,
                 generate=generate_ai_text,
