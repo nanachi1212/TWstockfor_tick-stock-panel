@@ -647,7 +647,8 @@ async def generate_structured_ai_text(
             {"role": "user", "content": retry_message},
         ]
         if max_tokens is not None and not isinstance(first_exc, AIStructuredOutputError):
-            kwargs["max_tokens"] = widest_output_budget(retry_messages, max_tokens, config_snapshot)
+            # No minimum: the added messages may leave less room than the first attempt had.
+            kwargs["max_tokens"] = widest_output_budget(retry_messages, 1, config_snapshot)
         try:
             return await request(retry_messages, 1)
         except AIOutputTruncated:

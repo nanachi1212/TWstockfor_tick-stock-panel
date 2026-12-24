@@ -470,6 +470,27 @@ async def test_structured_retry_widens_a_budget_that_cut_the_answer_off(first_fa
 
 
 @pytest.mark.asyncio
+async def test_structured_retry_still_fits_a_small_context_window():
+    config = _budget_config(context_window=6000)
+    messages = [{"role": "user", "content": "x" * 4000}]
+    budgets = []
+
+    async def generate(sent, **kwargs):
+        ai_provider._check_input_budget(sent, max_tokens=kwargs["max_tokens"], context_window=6000)
+        budgets.append(kwargs["max_tokens"])
+        if len(budgets) == 1:
+            raise ai_provider.AIOutputTruncated("y" * 2000)
+        return "{}"
+
+    first = ai_provider.widest_output_budget(messages, 3500, config)
+    assert await ai_provider.generate_structured_ai_text(
+        messages, truncated_retry_message="shorten", temperature=0.1, max_tokens=first,
+        timeout=5, config_snapshot=config, generate=generate,
+    ) == "{}"
+    assert budgets[1] < budgets[0] == first
+
+
+@pytest.mark.asyncio
 async def test_structured_response_parses_message_content_not_reasoning_content(monkeypatch):
     response = SimpleNamespace(
         choices=[SimpleNamespace(
