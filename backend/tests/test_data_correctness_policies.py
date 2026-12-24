@@ -495,7 +495,8 @@ def _run_ai(monkeypatch, generate, rankings=24):
     from app.taiwan.social_sentiment import SocialSentimentService
 
     monkeypatch.setattr(ai_provider, "ai_configured", lambda: True)
-    monkeypatch.setattr(ai_provider, "snapshot_ai_provider_config", lambda: None)
+    monkeypatch.setattr(ai_provider, "snapshot_ai_provider_config", lambda: ai_provider.AIProviderConfigSnapshot(
+        provider="openai_compat", model="m", api_key="k"))
     monkeypatch.setattr(ai_provider, "generate_ai_text", generate)
     rows = [{"code": f"{1000 + i}", "company_name": "x", "_texts": ["t"]} for i in range(rankings)]
     service = SocialSentimentService.__new__(SocialSentimentService)

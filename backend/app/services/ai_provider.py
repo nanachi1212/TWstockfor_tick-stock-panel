@@ -315,6 +315,21 @@ def _check_input_budget(
         )
 
 
+def widest_output_budget(
+    messages: Sequence[Message], minimum: int, config_snapshot: AIProviderConfigSnapshot | None = None,
+) -> int:
+    """Largest output budget the AI settings allow for these messages, never below ``minimum``.
+
+    Reasoning models spend this budget on thinking before they write the answer, so a budget
+    sized for the answer alone cuts it off. It is a ceiling: an answer that needs less costs less.
+    """
+    config = config_snapshot or snapshot_ai_provider_config()
+    budget = config.max_output_tokens
+    if config.context_window > 0:
+        budget = min(budget, config.context_window - _estimate_input_tokens(messages))
+    return max(minimum, budget)
+
+
 def current_codex_command() -> str:
     return normalize_codex_command(
         secrets_store.get_ai_config("ai_codex_command", settings.ai_codex_command),
@@ -593,7 +608,8 @@ async def generate_structured_ai_text(
 ) -> str:
     """Structured JSON task with one controlled retry for an unusable response.
 
-    Truncated and empty responses always use the one-retry budget. When the
+    Truncated and empty responses always use the one-retry budget, with the widest
+    output budget the settings allow: repeating the same limit truncates again. When the
     caller supplies ``validate``, malformed JSON shares that same budget. A
     second unusable response raises instead of looping.
     """
@@ -630,6 +646,9 @@ async def generate_structured_ai_text(
             {"role": "assistant", "content": retry_content},
             {"role": "user", "content": retry_message},
         ]
+        if max_tokens is not None and not isinstance(first_exc, AIStructuredOutputError):
+            # No minimum: the added messages may leave less room than the first attempt had.
+            kwargs["max_tokens"] = widest_output_budget(retry_messages, 1, config_snapshot)
         try:
             return await request(retry_messages, 1)
         except AIOutputTruncated:

@@ -426,6 +426,70 @@ async def test_structured_output_retries_empty_content_once():
     assert calls == [0, 1]
 
 
+def _budget_config(**updates):
+    return AIProviderConfigSnapshot(**{
+        "provider": "openai_compat", "model": "m", "api_key": "k",
+        "max_output_tokens": 8192, "context_window": 64000, **updates,
+    })
+
+
+@pytest.mark.parametrize(("updates", "expected"), [
+    ({}, 8192),                                                  # the configured output cap
+    ({"context_window": 0}, 8192),                               # no context limit configured
+    ({"context_window": 6000}, 6000 - 1001),                     # what the input leaves free
+    ({"context_window": 2000}, 3500),                            # never below the caller's own limit
+    ({"max_output_tokens": 2000}, 3500),                         # later clamped by the settings cap
+])
+def test_widest_output_budget_respects_settings(updates, expected):
+    messages = [{"role": "user", "content": "x" * 4000}]
+    assert ai_provider.widest_output_budget(messages, 3500, _budget_config(**updates)) == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("first_failure", "retry_budget"), [
+    (ai_provider.AIOutputTruncated('{"a":'), 8192),
+    (ai_provider.AIEmptyContentError(), 8192),
+    (None, 600),                                                 # malformed JSON was not cut off
+])
+async def test_structured_retry_widens_a_budget_that_cut_the_answer_off(first_failure, retry_budget):
+    budgets = []
+
+    async def generate(_messages, **kwargs):
+        budgets.append(kwargs["max_tokens"])
+        if len(budgets) == 1:
+            if first_failure is not None:
+                raise first_failure
+            return "not-json"
+        return "{}"
+
+    assert await ai_provider.generate_structured_ai_text(
+        [{"role": "user", "content": "q"}], truncated_retry_message="shorten", temperature=0.1,
+        max_tokens=600, timeout=5, config_snapshot=_budget_config(), generate=generate, validate=json.loads,
+    ) == "{}"
+    assert budgets == [600, retry_budget]
+
+
+@pytest.mark.asyncio
+async def test_structured_retry_still_fits_a_small_context_window():
+    config = _budget_config(context_window=6000)
+    messages = [{"role": "user", "content": "x" * 4000}]
+    budgets = []
+
+    async def generate(sent, **kwargs):
+        ai_provider._check_input_budget(sent, max_tokens=kwargs["max_tokens"], context_window=6000)
+        budgets.append(kwargs["max_tokens"])
+        if len(budgets) == 1:
+            raise ai_provider.AIOutputTruncated("y" * 2000)
+        return "{}"
+
+    first = ai_provider.widest_output_budget(messages, 3500, config)
+    assert await ai_provider.generate_structured_ai_text(
+        messages, truncated_retry_message="shorten", temperature=0.1, max_tokens=first,
+        timeout=5, config_snapshot=config, generate=generate,
+    ) == "{}"
+    assert budgets[1] < budgets[0] == first
+
+
 @pytest.mark.asyncio
 async def test_structured_response_parses_message_content_not_reasoning_content(monkeypatch):
     response = SimpleNamespace(
