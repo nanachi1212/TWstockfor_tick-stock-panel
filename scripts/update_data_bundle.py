@@ -8,9 +8,29 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+from datetime import date, timedelta
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def official_calendar(today: date):
+    """Calendar with TWSE's published holidays.
+
+    The default calendar only knows weekends, so a run on a weekday holiday asks for quotes
+    that do not exist and fails. A failed schedule fetch keeps that fail-closed behaviour.
+    """
+    from app.taiwan.realtime.calendar import TaiwanTradingCalendar
+    from app.taiwan.trading_day_evidence import fetch_twse_closures
+
+    holidays: set[date] = set()
+    # Early January still reaches back into last year's sessions.
+    for year in sorted({(today - timedelta(days=45)).year, today.year}):
+        try:
+            holidays |= fetch_twse_closures(year)
+        except Exception as exc:  # noqa: BLE001  keep fail-closed
+            print(f"holiday schedule {year} unavailable: {type(exc).__name__}", file=sys.stderr)
+    return TaiwanTradingCalendar(known_holidays=holidays)
 
 
 def main() -> int:
@@ -28,6 +48,7 @@ def main() -> int:
 
     from app.release_seed import install_release_seed
     from app.taiwan.daily_update import TaiwanDailyUpdateService
+    from app.taiwan.realtime.calendar import taipei_today
     from app.taiwan.universe import refresh_security_master
 
     installed = install_release_seed(args.bundle, data_dir)
@@ -38,7 +59,8 @@ def main() -> int:
     # Before fetching: daily rows of stocks listed after the previous bundle are kept
     # only if the security master already knows them.
     print(f"security_master={refresh_security_master(max_age_hours=0)}")
-    result = TaiwanDailyUpdateService().run_update(refresh_daily=True)
+    calendar = official_calendar(taipei_today())
+    result = TaiwanDailyUpdateService(calendar=calendar).run_update(refresh_daily=True)
     print(f"update overall={result.overall_status} daily={result.daily.status} "
           f"inst={result.institutional.status} margin={result.margin.status}")
     if result.overall_status != "success":
