@@ -737,6 +737,12 @@ class BeginnerSelectionService:
         self._request_intraday([candidate.symbol for candidate in visible])
         return response
 
+    def prepare(self) -> None:
+        """Build the shared snapshot if an input changed; requests no realtime data."""
+        key = self._cache_key()
+        if key is not None:
+            self._get_or_build_snapshot(key)
+
     def _build_snapshot(self, key: tuple[Any, ...] | None) -> BeginnerSelectionSnapshot:
         eligible_date = key[1] if key is not None and len(key) > 1 else None
         market, facts, amounts, gaps, universe = self._collect(None, eligible_date=eligible_date)

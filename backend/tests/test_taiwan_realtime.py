@@ -917,3 +917,18 @@ class TestFreshnessCorrectness:
         assert q.source_meta.is_stale is True
         assert q.source_meta.status == RealtimeStatus.DAILY_FALLBACK.value
         assert q.source_meta.is_realtime is False
+
+
+def test_stalled_mis_request_gives_up_without_a_retry(monkeypatch):
+    from app.taiwan.providers import http
+
+    timeouts = []
+
+    def stalled(request, timeout):
+        timeouts.append(timeout)
+        raise TimeoutError("read operation timed out")
+
+    monkeypatch.setattr(http.urllib.request, "urlopen", stalled)
+    monkeypatch.setattr(http, "throttle", lambda *a, **k: None)
+    assert TwseMisRealtimeProvider().fetch_quotes(["2330.TWSE"]) == {}
+    assert timeouts == [5.0]

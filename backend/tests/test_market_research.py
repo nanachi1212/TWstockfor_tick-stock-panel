@@ -268,3 +268,60 @@ def test_screener_streak_filters_and_missing_data(research, investor, direction)
     assert svc._apply_filters(joined, req).height == (0 if investor == "dealer" else 2)
     flows.write_batch(pl.DataFrame({"symbol": ["8069.TPEX"], "date": [sessions[-1]], "trade_date": [sessions[-1]], "status": ["partial"]}))
     assert svc._apply_filters(svc._join_institutional_streak(frame, req), req).is_empty()
+
+
+def test_institutional_page_matches_the_full_snapshot(research, monkeypatch, tmp_path):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from app.api import market_research
+    from app.taiwan import institutional_statistics as module
+
+    monkeypatch.setattr(module, "_SNAPSHOTS", type(module._SNAPSHOTS)(2))
+    monkeypatch.setattr(module, "PAGE_SIZE", 1)
+    service = institutional(research)
+    service.master.cache_path = tmp_path / "master.parquet"
+    computed = []
+    original = service.get_snapshot
+    monkeypatch.setattr(service, "get_snapshot", lambda *args: computed.append(args) or original(*args))
+    monkeypatch.setattr(market_research, "TaiwanInstitutionalStatisticsService", lambda: service)
+    app = FastAPI()
+    app.include_router(market_research.router, prefix="/api/taiwan")
+    client = TestClient(app)
+
+    def get(**params):
+        response = client.get("/api/taiwan/institutional-statistics",
+                              params={"date": str(research[0][-1]), "window": 5, **params})
+        assert response.status_code == 200
+        return response.json()
+
+    full = original(research[0][-1], 5).model_dump(mode="json")
+    pages = [get(page=n) for n in (1, 2)]
+    assert [p["securities"][0] for p in pages] == full["securities"]  # equal values: ordered by symbol
+    assert all(p["total"] == 2 and p["aggregates"] == full["aggregates"] for p in pages)
+    assert get(page=9)["page"] == 2
+    assert [r["symbol"] for r in get(page=1, exchange="TPEX")["securities"]] == ["8069.TPEX"]
+    assert [r["symbol"] for r in get(page=1, q=" A ")["securities"]] == ["2330.TWSE"]
+    empty = get(page=3, q="nothing")
+    assert (empty["securities"], empty["total"], empty["page"]) == ([], 0, 1)
+    assert len(computed) == 1  # paging and filtering never recompute
+    for bad in ({"page": 0}, {"page": 1, "investor": "x"}, {"page": 1, "exchange": "x"}):
+        assert client.get("/api/taiwan/institutional-statistics", params=bad).status_code == 422
+
+
+def test_institutional_page_sorts_by_investor_with_unknown_values_last(research, monkeypatch, tmp_path):
+    from app.taiwan import institutional_statistics as module
+
+    monkeypatch.setattr(module, "_SNAPSHOTS", type(module._SNAPSHOTS)(2))
+    service = institutional(research)
+    service.master.cache_path = tmp_path / "master.parquet"
+    snapshot = service.get_snapshot(research[0][-1], 5)
+    values = {"A": None, "B": -5.0, "C": 0.0, "D": 9.0}
+    rows = []
+    for symbol, value in values.items():
+        row = snapshot.securities[0].model_copy(deep=True, update={"symbol": symbol})
+        row.investors["dealer"].net_shares.value = value
+        rows.append(row)
+    monkeypatch.setattr(service, "get_snapshot", lambda *_: snapshot.model_copy(update={"securities": rows}))
+    page = service.get_page(research[0][-1], 5, page=1, investor="dealer")
+    assert [r.symbol for r in page.securities] == ["D", "C", "B", "A"]

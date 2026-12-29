@@ -15,10 +15,12 @@ from app.taiwan.institutional_store import TaiwanInstitutionalStore
 from app.taiwan.observed_universe import ObservedUniverseStore
 from app.taiwan.realtime.calendar import TaiwanTradingCalendar
 from app.taiwan.research_metrics import ResearchMetric, research_metric, research_sessions
+from app.taiwan.snapshot_cache import SnapshotCache, input_generation
 from app.taiwan.universe import TaiwanSecurityMaster, get_security_master
 
 InstitutionalWindow = Literal[5, 10, 20, 45, 60]
 VALID_FLOW_STATUSES = ["official", "available"]
+PAGE_SIZE = 50
 
 
 class InvestorStatistics(BaseModel):
@@ -44,6 +46,9 @@ class InstitutionalStatisticsSnapshot(BaseModel):
     universe: str = "active_supported_stocks_and_etfs"
     aggregates: list[InstitutionalStatisticsRow]
     securities: list[InstitutionalStatisticsRow]
+    #: Matching securities before paging; ``page`` is None when all of them are included.
+    total: int
+    page: int | None = None
 
 
 class InstitutionalFlowDay(BaseModel):
@@ -59,6 +64,9 @@ class InstitutionalFlowSeries(BaseModel):
     unit: str = "lots"
     universe: str = "active_supported_stocks_and_etfs"
     days: list[InstitutionalFlowDay]
+
+
+_SNAPSHOTS: SnapshotCache[InstitutionalStatisticsSnapshot] = SnapshotCache(2)
 
 
 class TaiwanInstitutionalStatisticsService:
@@ -96,8 +104,31 @@ class TaiwanInstitutionalStatisticsService:
             aggregates.append(self._row(exchange, exchange, exchange, scope, sub, prices, sessions, target, complete_dates))
         return InstitutionalStatisticsSnapshot(
             date=str(target), window=window, sessions=[str(d) for d in sessions],
-            aggregates=aggregates, securities=securities,
+            aggregates=aggregates, securities=securities, total=len(securities),
         )
+
+    def get_page(
+        self, target_date: date | None, window: InstitutionalWindow, *, page: int,
+        investor: str, exchange: str = "ALL", query: str = "",
+    ) -> InstitutionalStatisticsSnapshot:
+        """One page of the snapshot, largest net buy of ``investor`` first, unknown values last."""
+        target = target_date or resolve_target_latest_trading_date(self.calendar)
+        full = _SNAPSHOTS.get(
+            lambda: (target, window, input_generation([
+                self.store._data_dir, self.daily._data_dir, self.evidence._data_dir, self.master.cache_path])),
+            lambda: self.get_snapshot(target, window))
+        needle = query.strip()
+        rows = [row for row in full.securities
+                if exchange in ("ALL", row.exchange) and needle in f"{row.symbol} {row.name}"]
+
+        def order(row: InstitutionalStatisticsRow) -> tuple[bool, float, str]:
+            value = row.investors[investor].net_shares.value
+            return value is None, -(value or 0.0), row.symbol
+
+        rows.sort(key=order)
+        page = min(page, max(1, -(-len(rows) // PAGE_SIZE)))
+        return full.model_copy(update={
+            "securities": rows[(page - 1) * PAGE_SIZE:page * PAGE_SIZE], "total": len(rows), "page": page})
 
     def get_chip_ranking_inputs(
         self, target_date: date, *, flow_window: int = 5, streak_window: int = 20,

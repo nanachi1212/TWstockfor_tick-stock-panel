@@ -540,3 +540,14 @@ def test_empty_universe_does_not_write_success_marker(monkeypatch, tmp_path):
     assert result["status"] == "skipped"
     assert not (tmp_path / "fundamentals_warm.last").exists()
     fake.prime_valuation_cache.assert_not_called()
+
+
+def test_first_warm_creates_the_dataset_folder(tmp_path):
+    from app.taiwan import fundamentals_warm as mod
+    from app.taiwan.finmind_cache import FinMindCache
+
+    cache = FinMindCache(tmp_path / "cache")
+    assert cache.get("TaiwanStockMonthRevenue", "2330.TWSE") is None
+    assert not (tmp_path / "cache" / "TaiwanStockMonthRevenue").exists()  # reading creates nothing
+    result = SimpleNamespace(meta=None)
+    assert mod._refresh(SimpleNamespace(cache=cache), "TaiwanStockMonthRevenue", "2330.TWSE", lambda svc: result) is result

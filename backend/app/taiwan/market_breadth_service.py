@@ -2,12 +2,10 @@
 
 from __future__ import annotations
 
-import threading
-from collections import OrderedDict
 from datetime import date, timedelta
 from functools import cache
 from pathlib import Path
-from typing import Any, Literal
+from typing import Literal
 
 import polars as pl
 from pydantic import BaseModel, Field
@@ -27,6 +25,7 @@ from app.taiwan.market_breadth import (
 from app.taiwan.market_valuation import MarketValuationStats, calculate_valuation
 from app.taiwan.pit_universe import PitUniverse, classification_since
 from app.taiwan.realtime.calendar import TaiwanTradingCalendar, taipei_now
+from app.taiwan.snapshot_cache import SnapshotCache, input_generation
 
 Market = Literal["TWSE", "TPEX", "composite"]
 Sections = Literal["breadth", "valuation", "all"]
@@ -52,9 +51,7 @@ class BreadthValuationResponse(BaseModel):
     strategy_lab_eligible: Literal[False] = False
 
 
-_SNAPSHOT_LOCK = threading.Lock()
-_SNAPSHOTS: OrderedDict[tuple[Any, ...], BreadthValuationResponse] = OrderedDict()
-_SNAPSHOT_LIMIT = 8
+_SNAPSHOTS: SnapshotCache[BreadthValuationResponse] = SnapshotCache(8)
 
 
 def fundamental_store() -> TaiwanFundamentalStore:
@@ -79,35 +76,23 @@ class MarketBreadthValuationService:
 
     def cached_snapshot(self, as_of: date | None = None, market: Market = "composite",
                         days: int = 20, sections: Sections = "all") -> BreadthValuationResponse:
-        """Reuse a computed snapshot until a stored input or the expected session changes.
-
-        The identity is taken before computing, so a write during the computation
-        makes the next request recompute. Callers must not mutate the response.
-        """
+        """Reuse a computed snapshot until a stored input or the expected session changes."""
         if sections == "valuation":
             return self.snapshot(as_of, market, days, sections)
-        with _SNAPSHOT_LOCK:  # concurrent requests wait for one computation
-            now = taipei_now()
-            key = (as_of or now.date(), resolve_target_latest_trading_date(
+        now = taipei_now()
+        return _SNAPSHOTS.get(
+            lambda: (as_of or now.date(), resolve_target_latest_trading_date(
                 calendar=self.calendar, as_of_dt=now, evidence_store=self.universe.census),
-                as_of is None, market, days, sections, self._input_generation(sections))
-            cached = _SNAPSHOTS.get(key)
-            if cached is None:
-                cached = _SNAPSHOTS[key] = self.snapshot(as_of, market, days, sections)
-                while len(_SNAPSHOTS) > _SNAPSHOT_LIMIT:
-                    _SNAPSHOTS.popitem(last=False)
-            _SNAPSHOTS.move_to_end(key)
-            return cached
+                as_of is None, market, days, sections, input_generation(self._input_paths(sections))),
+            lambda: self.snapshot(as_of, market, days, sections))
 
-    def _input_generation(self, sections: Sections) -> tuple[Any, ...]:
-        from app.taiwan.beginner_selection import _path_generation
-
+    def _input_paths(self, sections: Sections) -> list[Path]:
         paths = [self.daily._data_dir, self.universe.census._data_dir,
                  self.universe.classification._data_dir, self.benchmarks.path,
                  self.actions.path, self.actions.path.with_name("coverage.json")]
         if sections == "all":
             paths.append(self.fundamentals.path)
-        return tuple(_path_generation(path) for path in paths)
+        return paths
 
     def snapshot(self, as_of: date | None = None, market: Market = "composite",
                  days: int = 20, sections: Sections = "all") -> BreadthValuationResponse:

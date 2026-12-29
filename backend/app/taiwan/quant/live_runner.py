@@ -19,7 +19,11 @@ from app.taiwan.monthly_revenue_evidence import (
     refresh_monthly_revenue_evidence,
 )
 from app.taiwan.observed_universe import ObservedUniverseCensus, ObservedUniverseStore
-from app.taiwan.providers.corporate_actions import SOURCE_URLS, CorporateActionProvider
+from app.taiwan.providers.corporate_actions import (
+    SOURCE_URLS,
+    CorporateActionProvider,
+    CorporateActionSourceError,
+)
 from app.taiwan.quant import revenue_momentum
 from app.taiwan.quant.baseline import (
     deterministic_percentiles,
@@ -219,12 +223,27 @@ class CurrentLiveSource:
             return known
         key = (day, exchange)
         if key not in self.observations:
-            fetch = self.census.fetch_twse if exchange == "TWSE" else self.census.fetch_tpex
-            self.observations[key] = fetch(day)
+            rows = self._stored_observations(day, exchange)
+            if rows is None:
+                fetch = self.census.fetch_twse if exchange == "TWSE" else self.census.fetch_tpex
+                rows = fetch(day)
+            self.observations[key] = rows
         rows = self.observations[key]
         return TradingDayEvidence(day, exchange, "trading" if rows else "unresolved",
                                   "official_current_snapshot", "valid_market_rows" if rows else "unexplained_empty",
                                   self.clock())
+
+    def _stored_observations(self, day: date, exchange: str) -> list[dict[str, Any]] | None:
+        """The same official response the census already keeps, once a later session is known.
+
+        The latest session is always read from the exchange: it has to prove itself.
+        """
+        if not any(later > day and rows for (later, _), rows in self.observations.items()):
+            return None
+        store = ObservedUniverseStore()
+        if not store.has(exchange, day) or store.day_evidence(exchange, day).status != "trading":
+            return None
+        return store.read_range(exchange, day, day).to_dicts() or None
 
     def load(self, session: date) -> LiveInputs:
         """Collect once per session; comparison models build on the same evidence."""
@@ -257,19 +276,29 @@ class CurrentLiveSource:
                           events, coverage, tuple(evidence), index=index)
 
     def actions(self, start: date, end: date):
-        if (start, end) in self.action_cache:
-            return self.action_cache[(start, end)]
+        for (first, last), (known, known_coverage) in self.action_cache.items():
+            if first <= start and end <= last:  # already read in this run
+                return (tuple(e for e in known if start <= e.effective_date <= end),
+                        {**known_coverage, "start": start, "end": end})
+        coverage = {"status": "verified", "start": start, "end": end, "sources": sorted(SOURCE_URLS),
+                    "retrieved_at": self.clock()}
         provider = CorporateActionProvider()
-        events = []
+        events: list[CorporateActionEvent] = []
         try:
             for source in SOURCE_URLS:
                 events.extend(provider.fetch(source, start, end))
+        except CorporateActionSourceError:
+            # The after-close refresh has just extended the digest-checked official snapshot; an
+            # exchange that stops answering now must not cost the day's list.
+            stored = CorporateActionStore().read_verified_window(start, end)
+            if stored is None:
+                raise
+            logger.warning("Corporate actions read from the stored official snapshot", exc_info=True)
+            events = list(stored)
+            coverage.update(origin="stored_official_snapshot", retrieved_at=None)
         finally:
             provider.close()
-        result = tuple(events), {
-            "status": "verified", "start": start, "end": end,
-            "sources": sorted(SOURCE_URLS), "retrieved_at": self.clock(),
-        }
+        result = tuple(events), coverage
         self.action_cache[(start, end)] = result
         return result
 

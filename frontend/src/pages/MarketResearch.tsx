@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import ReactECharts from 'echarts-for-react/lib/core'
@@ -14,10 +14,11 @@ import { VcpScanSection } from '@/components/VcpScanSection'
 import { api } from '@/lib/api'
 import { QK } from '@/lib/queryKeys'
 import { useChartTheme } from '@/lib/theme'
+import { useDebounced } from '@/lib/useDebounced'
 import { RADIX } from '@/lib/radix'
 import { PageHeader, Help } from '@/components/PageHeader'
 import {
-  INVESTOR_LABELS, MARKET_RESEARCH_TABS, rotationPoints,
+  INSTITUTIONAL_PAGE_SIZE, INVESTOR_LABELS, MARKET_RESEARCH_TABS, rotationPoints,
   type Investor, type ResearchMetric, type InstitutionalWindow,
   type InstitutionalStatisticsRow, type IndustryRotationRow,
 } from '@/lib/marketResearch'
@@ -112,13 +113,24 @@ export function MarketResearch() {
   const [exchange, setExchange] = useState('ALL')
   const [page, setPage] = useState(1)
   const update = (key: string, value: string) => { const next = new URLSearchParams(params); if (value) next.set(key, value); else next.delete(key); setParams(next) }
-  const institutional = useQuery({ queryKey: QK.institutionalStatistics(date, window), queryFn: () => api.taiwanInstitutionalStatistics(date || undefined, window), enabled: tab.id === 'institutional', staleTime: 30_000 })
+  const q = useDebounced(search.trim())
+  const pageQuery = { investor, exchange, q, page }
+  const institutionalKey = QK.institutionalStatistics(date, window, pageQuery)
+  const institutional = useQuery({
+    queryKey: institutionalKey,
+    queryFn: () => api.taiwanInstitutionalStatistics(date || undefined, window, pageQuery),
+    enabled: tab.id === 'institutional', staleTime: 30_000,
+    // 換頁、搜尋時保留上一頁畫面；換日期或視窗時不可顯示舊資料
+    placeholderData: (previous, previousQuery) => previousQuery?.queryKey[1] === institutionalKey[1] && previousQuery.queryKey[2] === window ? previous : undefined,
+  })
   const rotation = useQuery({ queryKey: QK.industryRotation(date), queryFn: () => api.taiwanIndustryRotation(date || undefined), enabled: tab.id === 'rotation', staleTime: 30_000 })
   const heatmap = useQuery({ queryKey: QK.marketHeatmap(date), queryFn: () => api.taiwanMarketHeatmap(date || undefined), enabled: tab.id === 'heatmap', staleTime: 30_000 })
   const groups = useQuery({ queryKey: QK.groupRanking(date), queryFn: () => api.taiwanGroupRanking(date || undefined), enabled: tab.id === 'groups', staleTime: 0 })
   const patterns = useQuery({ queryKey: QK.patternScan(date), queryFn: () => api.taiwanPatternScan(date || undefined), enabled: tab.id === 'patterns', staleTime: 30_000 })
-  const rows = useMemo(() => (institutional.data?.securities || []).filter(r => (exchange === 'ALL' || r.exchange === exchange) && `${r.symbol} ${r.name}`.includes(search.trim())).sort((a, b) => (b.investors[investor].net_shares.value ?? -Infinity) - (a.investors[investor].net_shares.value ?? -Infinity) || a.symbol.localeCompare(b.symbol)), [institutional.data, search, exchange, investor])
-  const currentPage = Math.min(page, Math.max(1, Math.ceil(rows.length / 50)))
+  const rows = institutional.data?.securities ?? []
+  const total = institutional.data?.total ?? 0
+  const pageCount = Math.max(1, Math.ceil(total / INSTITUTIONAL_PAGE_SIZE))
+  const currentPage = institutional.data?.page ?? 1
   const query = tab.id === 'rotation' ? rotation : tab.id === 'heatmap' ? heatmap : tab.id === 'groups' ? groups : tab.id === 'patterns' ? patterns : institutional
   const queryClient = useQueryClient()
   // 型態選股頁的 VCP 區塊有自己的 query，重新讀取時要一起刷新
@@ -150,7 +162,7 @@ export function MarketResearch() {
         {tab.id === 'institutional' && <>
           <div className="flex flex-wrap gap-3">
             <label>視窗 <select aria-label="交易日視窗" value={window} onChange={e => update('window', e.target.value)} className={inputClass}>{[5, 10, 20, 45, 60].map(d => <option value={d} key={d}>{d} 交易日</option>)}</select></label>
-            <label>法人 <select aria-label="法人" value={investor} onChange={e => setInvestor(e.target.value as Investor)} className={inputClass}>{Object.entries(INVESTOR_LABELS).map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select></label>
+            <label>法人 <select aria-label="法人" value={investor} onChange={e => { setInvestor(e.target.value as Investor); setPage(1) }} className={inputClass}>{Object.entries(INVESTOR_LABELS).map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select></label>
             <label>單位 <select aria-label="數量單位" value={unit} onChange={e => setUnit(e.target.value as 'shares' | 'lots')} className={inputClass}><option value="lots">張</option><option value="shares">股</option></select></label>
           </div>
           <Help open label="名詞說明">彙總範圍為目前支援的上市、上櫃股票與 ETF，非交易所發布的法人買賣金額。1 張＝1,000 股，不估算金額。占比採同一標的、同一日期的淨買賣超／成交股數；部分資料只累計已取得資料。連買／連賣以視窗內連續交易日計算，缺日或市場資料不完整即中斷。點選每格狀態可查看來源與覆蓋。</Help>
@@ -159,9 +171,9 @@ export function MarketResearch() {
         {query.isError && <div role="alert" className="rounded-lg border border-danger/30 p-4 text-danger">資料讀取失敗：{query.error instanceof Error ? query.error.message : '請稍後重試'}<button className="ml-3 underline" onClick={() => void query.refetch()}>重試</button></div>}
         {tab.id === 'institutional' && institutional.data && !institutional.isError && <>
           <h2 className="font-medium">{INVESTOR_LABELS[investor]}市場彙總</h2><InstitutionalTable rows={institutional.data.aggregates} investor={investor} unit={unit} />
-          <div className="flex flex-wrap gap-3"><input aria-label="搜尋標的" placeholder="代號或名稱" value={search} onChange={e => { setSearch(e.target.value); setPage(1) }} className={inputClass} /><select aria-label="交易所" className={inputClass} value={exchange} onChange={e => { setExchange(e.target.value); setPage(1) }}><option value="ALL">上市＋上櫃</option><option value="TWSE">上市</option><option value="TPEX">上櫃</option></select><span className="self-center text-xs text-muted">{rows.length} 檔，買賣超由大至小</span></div>
-          <InstitutionalTable rows={rows.slice((currentPage - 1) * 50, currentPage * 50)} investor={investor} unit={unit} />
-          <div className="flex gap-3 items-center text-sm"><button className={inputClass} disabled={currentPage === 1} onClick={() => setPage(currentPage - 1)}>上一頁</button><span>{currentPage}/{Math.max(1, Math.ceil(rows.length / 50))}</span><button className={inputClass} disabled={currentPage * 50 >= rows.length} onClick={() => setPage(currentPage + 1)}>下一頁</button></div>
+          <div className="flex flex-wrap gap-3"><input aria-label="搜尋標的" maxLength={50} placeholder="代號或名稱" value={search} onChange={e => { setSearch(e.target.value); setPage(1) }} className={inputClass} /><select aria-label="交易所" className={inputClass} value={exchange} onChange={e => { setExchange(e.target.value); setPage(1) }}><option value="ALL">上市＋上櫃</option><option value="TWSE">上市</option><option value="TPEX">上櫃</option></select><span className="self-center text-xs text-muted">{total} 檔，買賣超由大至小</span></div>
+          <InstitutionalTable rows={rows} investor={investor} unit={unit} />
+          <div className="flex gap-3 items-center text-sm"><button className={inputClass} disabled={currentPage === 1} onClick={() => setPage(currentPage - 1)}>上一頁</button><span>{currentPage}/{pageCount}</span><button className={inputClass} disabled={currentPage >= pageCount} onClick={() => setPage(currentPage + 1)}>下一頁</button></div>
         </>}
         {tab.id === 'rotation' && rotation.data && !rotation.isError && <Rotation rows={rotation.data.industries} benchmarkCoverage={rotation.data.benchmark_coverage_20d} />}
         {tab.id === 'heatmap' && heatmap.data && !heatmap.isError && <MarketHeatmap data={heatmap.data} />}

@@ -40,6 +40,16 @@ export interface InstitutionalFlowSeries {
   universe: string
   days: Array<{ date: string } & Record<Investor, number | null>>
 }
+export const INSTITUTIONAL_PAGE_SIZE = 50
+
+/** The server sorts by the investor's net buy and returns one page; the full list is about 10 MB. */
+export interface InstitutionalStatisticsPage {
+  investor: Investor
+  exchange: string
+  q: string
+  page: number
+}
+
 export interface InstitutionalStatisticsSnapshot {
   date: string
   window: InstitutionalWindow
@@ -47,6 +57,9 @@ export interface InstitutionalStatisticsSnapshot {
   universe: string
   aggregates: InstitutionalStatisticsRow[]
   securities: InstitutionalStatisticsRow[]
+  /** Matching securities before paging. */
+  total: number
+  page: number | null
 }
 export interface IndustryRotationRow {
   industry: string

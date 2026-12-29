@@ -55,9 +55,7 @@ class FinMindCache:
             _SAFE_KEY.fullmatch(dataset) and _SAFE_KEY.fullmatch(symbol) and len(symbol) <= 64
         ) or _RESERVED.fullmatch(dataset) or _RESERVED.fullmatch(symbol):
             raise ValueError(f"unsafe FinMind cache key: {dataset!r}/{symbol!r}")
-        d = self.cache_dir / dataset
-        d.mkdir(parents=True, exist_ok=True)
-        return d / f"{symbol}.json"
+        return self.cache_dir / dataset / f"{symbol}.json"
 
     def get(self, dataset: str, symbol: str) -> dict[str, Any] | None:
         """Get cached payload if not expired; returns None on miss or expiration."""
@@ -121,6 +119,7 @@ class FinMindCache:
         if query_start is not None:
             payload["query_start"] = query_start
         try:
+            path.parent.mkdir(parents=True, exist_ok=True)
             tmp = path.with_suffix(".tmp")
             tmp.write_text(json.dumps(payload, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
             tmp.replace(path)

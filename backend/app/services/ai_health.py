@@ -19,6 +19,11 @@ import httpx
 
 logger = logging.getLogger(__name__)
 
+#: Loading a multi-GB model from a slow or busy disk can take over six minutes, and LM Studio
+#: cancels the load when the CLI goes away. It then loads the model on the first request at its
+#: own default context, which rejects the prompts the AI settings allow.
+_LOAD_TIMEOUT_SECONDS = 900
+_AUTOLOAD_LOCK = threading.Lock()
 _LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
 
 
@@ -94,7 +99,8 @@ def _lms(*args: str) -> subprocess.CompletedProcess | None:
         return None
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     try:
-        proc = subprocess.run([lms, *args], capture_output=True, timeout=180, creationflags=flags)
+        proc = subprocess.run([lms, *args], capture_output=True, creationflags=flags,
+                              timeout=_LOAD_TIMEOUT_SECONDS if args[0] == "load" else 180)
     except (OSError, subprocess.TimeoutExpired) as exc:
         logger.warning("lms %s failed: %s", args[0], type(exc).__name__)
         return None
@@ -161,6 +167,11 @@ def _reload_with_context(identifier: str, current: int | None, wanted: int) -> b
 
 
 def ensure_local_model_loaded() -> str:
+    with _AUTOLOAD_LOCK:  # the startup thread may still be loading it
+        return _ensure_local_model_loaded()
+
+
+def _ensure_local_model_loaded() -> str:
     from app.services.ai_provider import snapshot_ai_provider_config
 
     cfg = snapshot_ai_provider_config()

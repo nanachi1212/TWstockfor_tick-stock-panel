@@ -144,3 +144,12 @@ def test_quantized_autoload_does_not_guess_missing_or_ambiguous_file():
         with patch.object(ai_health, "_lms", return_value=SimpleNamespace(returncode=0, stdout=json.dumps(inventory))):
             _, calls = _autoload(cfg, item, final="not-loaded")
         assert calls == []
+
+
+def test_model_load_waits_longer_than_other_lms_commands():
+    with patch.object(ai_health.shutil, "which", return_value="lms"), \
+         patch.object(ai_health.subprocess, "run") as run:
+        run.return_value.returncode = 0
+        ai_health._lms("load", "m")
+        ai_health._lms("ps", "--json")
+    assert [c.kwargs["timeout"] for c in run.call_args_list] == [ai_health._LOAD_TIMEOUT_SECONDS, 180]

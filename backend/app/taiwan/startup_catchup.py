@@ -197,7 +197,7 @@ def _run(app_state: Any) -> None:
         _LAST["official_evidence"] = {"status": "error", "reason": type(exc).__name__}
         logger.warning("startup official evidence catch-up failed: %s", exc)
 
-    daily_pipeline.prepare_market_breadth()
+    daily_pipeline.prepare_page_snapshots()
 
     # 放在日線更新之後 (預熱名單取自最新日線的成交量)。FinMind 有限速, 可能跑數小時。
     try:
@@ -207,6 +207,7 @@ def _run(app_state: Any) -> None:
 
             logger.info("startup fundamentals warm: %s", reason)
             _LAST["fundamentals"] = warm_fundamentals()
+            daily_pipeline.prepare_page_snapshots()
         else:
             _LAST["fundamentals"] = {"status": "skipped", "reason": reason}
     except Exception as exc:

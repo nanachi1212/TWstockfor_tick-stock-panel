@@ -621,3 +621,64 @@ def test_stored_session_evidence_never_reaches_the_network(tmp_path, monkeypatch
     with pytest.raises(ValueError, match="session_evidence_unresolved"):
         latest_completed_session(
             datetime(2026, 9, 22, 17, 0, tzinfo=TAIPEI_TZ), source.evidence)
+
+
+def test_older_sessions_come_from_the_census_and_the_latest_from_the_exchange(tmp_path, monkeypatch):
+    from app.taiwan.observed_universe import ObservedUniverseCensus, ObservedUniverseStore
+
+    store = ObservedUniverseStore(tmp_path / "census")
+    older = DAY - timedelta(days=3)
+    row = {"raw_code": "2330", "raw_name": "A", "raw_source_category": None, "instrument_type": "stock",
+           "instrument_type_status": "verified", "exchange": "TWSE", "observed": True, "open": 1.0, "high": 1.0,
+           "low": 1.0, "close": 1.0, "volume": 1.0, "amount": 1.0, "source": "twse:MI_INDEX:ALLBUT0999",
+           "retrieved_at": NOW.isoformat()}
+    for day in (older, DAY):
+        store.write("TWSE", day, [{**row, "date": day}])
+    monkeypatch.setattr(live_runner, "ObservedUniverseStore", lambda: store)
+    fetched = []
+    monkeypatch.setattr(ObservedUniverseCensus, "fetch_twse",
+                        lambda self, day: fetched.append(day) or [{**row, "date": day, "close": 2.0}])
+    source = live_runner.CurrentLiveSource(calendar=TaiwanTradingCalendar(), clock=lambda: NOW)
+    try:
+        assert source.evidence(older, "TWSE").status == "trading"  # nothing later proven yet
+        source.observations.clear()
+        assert source.evidence(DAY, "TWSE").status == "trading"
+        assert source.evidence(older, "TWSE").status == "trading"
+        assert source.evidence(DAY - timedelta(days=4), "TWSE").status == "trading"  # not stored
+    finally:
+        source.close()
+    assert fetched == [older, DAY, DAY - timedelta(days=4)]
+    assert source.observations[(DAY, "TWSE")][0]["close"] == 2.0
+    assert source.observations[(older, "TWSE")][0]["close"] == 1.0
+
+
+def test_actions_reuse_a_wider_read_and_fall_back_to_the_verified_store(monkeypatch):
+    from app.taiwan.providers.corporate_actions import CorporateActionSourceError
+
+    def event(day):
+        return SimpleNamespace(effective_date=day)
+
+    start, inside = DAY - timedelta(days=10), DAY - timedelta(days=2)
+    provider = Mock()
+    provider.fetch.side_effect = lambda source, first, last: [event(start), event(inside)]
+    monkeypatch.setattr(live_runner, "CorporateActionProvider", lambda: provider)
+    stored = Mock()
+    monkeypatch.setattr(live_runner, "CorporateActionStore", lambda: stored)
+
+    source = live_runner.CurrentLiveSource(calendar=TaiwanTradingCalendar(), clock=lambda: NOW)
+    source.actions(start, DAY)
+    events, coverage = source.actions(inside, DAY)
+    assert provider.fetch.call_count == len(SOURCE_URLS) == len(events)
+    assert {e.effective_date for e in events} == {inside}
+    assert (coverage["start"], coverage["end"], coverage["retrieved_at"]) == (inside, DAY, NOW)
+
+    provider.fetch.side_effect = CorporateActionSourceError("ReadTimeout")
+    source.action_cache.clear()
+    stored.read_verified_window.return_value = None
+    with pytest.raises(CorporateActionSourceError):  # no verified local copy: still blocked
+        source.actions(start, DAY)
+    stored.read_verified_window.return_value = (event(inside),)
+    events, coverage = source.actions(start, DAY)
+    assert [e.effective_date for e in events] == [inside]
+    assert coverage["origin"] == "stored_official_snapshot" and coverage["retrieved_at"] is None
+    source.close()

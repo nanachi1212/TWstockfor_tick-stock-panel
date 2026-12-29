@@ -101,7 +101,9 @@ def _parse_depth_tier(
 class TwseMisRealtimeProvider:
     """Taiwan Stock Exchange MIS official real-time quotation provider."""
 
-    def __init__(self, timeout: float = 8.0) -> None:
+    # MIS usually answers within a second or stalls. No retry: a stall often outlasts it, extra
+    # requests can get the caller refused, and the service keeps showing the last recent price.
+    def __init__(self, timeout: float = 5.0) -> None:
         self.timeout = timeout
 
     def fetch_quotes(

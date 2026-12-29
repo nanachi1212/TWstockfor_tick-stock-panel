@@ -93,6 +93,7 @@ def warm_fundamentals(symbols: list[str] | None = None) -> dict[str, Any]:
 def _refresh(svc, dataset: str, symbol: str, fetch):
     """Refresh in isolation; readers keep the old cache until a valid replacement exists."""
     path = svc.cache._file_path(dataset, symbol)
+    path.parent.mkdir(parents=True, exist_ok=True)
     if path.exists():
         try:
             fetched = datetime.fromisoformat(json.loads(path.read_bytes())["fetched_at"])

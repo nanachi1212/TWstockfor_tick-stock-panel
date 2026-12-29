@@ -2902,8 +2902,10 @@ export const api = {
   refreshMarketValuation: () => request<ValuationRefreshResult>(
     '/api/taiwan/market-research/breadth-valuation/refresh', { method: 'POST' },
   ),
-  taiwanInstitutionalStatistics: (date?: string, window: import('./marketResearch').InstitutionalWindow = 5) =>
-    request<import('./marketResearch').InstitutionalStatisticsSnapshot>(`/api/taiwan/institutional-statistics?window=${window}${date ? `&date=${encodeURIComponent(date)}` : ''}`),
+  taiwanInstitutionalStatistics: (date: string | undefined, window: import('./marketResearch').InstitutionalWindow, { investor, exchange, q, page }: import('./marketResearch').InstitutionalStatisticsPage) =>
+    request<import('./marketResearch').InstitutionalStatisticsSnapshot>(`/api/taiwan/institutional-statistics?${new URLSearchParams({
+      window: String(window), investor, exchange, q, page: String(page), ...(date ? { date } : {}),
+    })}`),
   taiwanInstitutionalFlowSeries: () =>
     request<import('./marketResearch').InstitutionalFlowSeries>('/api/taiwan/institutional-flow-series'),
   taiwanChipRanking: () =>

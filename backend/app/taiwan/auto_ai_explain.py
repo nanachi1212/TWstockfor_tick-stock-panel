@@ -15,6 +15,8 @@ from app.taiwan.realtime.calendar import taipei_now
 logger = logging.getLogger(__name__)
 
 AUTO_EXPLAIN_LIMIT = 5
+#: Each failed request can wait minutes for its timeout; the rest of the evening chain waits too.
+PROVIDER_ERROR_LIMIT = 2
 _PREF_ENABLED = "auto_ai_explain_enabled"
 _PREF_LAST_RUN = "auto_ai_explain_last_run"
 
@@ -54,6 +56,16 @@ def stored_explanation(symbol: str, min_as_of: str | None) -> dict[str, Any] | N
     return None
 
 
+def _local_model_problem() -> str | None:
+    """Why the configured local model cannot answer now, after trying to load it."""
+    from app.services import ai_health
+
+    if ai_health.ensure_local_model_loaded() not in {"not-loaded", "missing", "down"}:
+        return None
+    status = ai_health.ai_status()  # the load may have finished meanwhile
+    return None if status["status"] == "ok" else status["reason"]
+
+
 async def _explain(symbol: str) -> str:
     """Generate and persist one report; returns 'generated' or the failure code."""
     selection = await asyncio.to_thread(selection_evidence, symbol)
@@ -76,9 +88,19 @@ def run_auto_explain(limit: int = AUTO_EXPLAIN_LIMIT) -> dict[str, Any]:
         selection = BeginnerSelectionService().build(limit=limit)
         if not selection.candidates:  # a degraded selection with candidates is what the radar shows too
             result.update(status="no_candidates", reason=f"selection status: {selection.status}")
+        pending = []
         for candidate in selection.candidates[:limit]:
             if stored_explanation(candidate.symbol, candidate.as_of) is not None:
                 result["skipped"].append(candidate.symbol)
+            else:
+                pending.append(candidate)
+        if pending and (problem := _local_model_problem()):
+            result.update(status="ai_unavailable", reason=problem)
+            pending = []
+        provider_errors = 0
+        for candidate in pending:
+            if provider_errors >= PROVIDER_ERROR_LIMIT:
+                result["failed"][candidate.symbol] = "not_attempted"
                 continue
             try:
                 outcome = asyncio.run(_explain(candidate.symbol))
@@ -87,7 +109,9 @@ def run_auto_explain(limit: int = AUTO_EXPLAIN_LIMIT) -> dict[str, Any]:
                 outcome = type(exc).__name__
             if outcome == "generated":
                 result["generated"].append(candidate.symbol)
+                provider_errors = 0
             else:
+                provider_errors = provider_errors + 1 if outcome == "provider_error" else 0
                 result["failed"][candidate.symbol] = outcome
     except Exception as exc:
         logger.exception("auto AI explain run failed")

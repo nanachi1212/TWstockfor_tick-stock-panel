@@ -19,7 +19,7 @@ function snapshot() {
   const investors = { foreign: stats(7500), investment_trust: stats(-2500), dealer: stats(0) }
   return { date: '2026-09-30', window: 5 as const, sessions: [], universe: 'active_supported_stocks_and_etfs',
     aggregates: [{ symbol: 'ALL', name: 'ALL', exchange: 'ALL', investors }],
-    securities: [{ symbol: '2330.TWSE', name: '台積電', exchange: 'TWSE', investors }] }
+    securities: [{ symbol: '2330.TWSE', name: '台積電', exchange: 'TWSE', investors }], total: 1, page: 1 }
 }
 function industry(status: ResearchMetric['status'] = 'available'): IndustryRotationRow {
   return { industry: '半導體業', relative_strength_5d: metric(0.01, status), relative_strength_20d: metric(0.02, status), turnover_share: metric(0.4, status), average_turnover_share_20d: metric(0.35, status), turnover_share_delta_pp: metric(5, status) }
@@ -49,18 +49,34 @@ describe('Market research product UI', () => {
     expect(screen.getAllByText('來源：TWSE:T86').length).toBeGreaterThan(0)
     fireEvent.change(screen.getByLabelText('法人'), { target: { value: 'investment_trust' } })
     expect(screen.getAllByText('-2,500')).toHaveLength(2)
-    fireEvent.change(screen.getByLabelText('搜尋標的'), { target: { value: '不存在' } })
-    expect(screen.getByText('沒有符合條件的標的。')).toBeInTheDocument()
+    vi.mocked(api.taiwanInstitutionalStatistics).mockResolvedValue({ ...snapshot(), securities: [], total: 0 })
+    fireEvent.change(screen.getByLabelText('搜尋標的'), { target: { value: ' 不存在 ' } })
+    expect(await screen.findByText('沒有符合條件的標的。')).toBeInTheDocument()
+    expect(api.taiwanInstitutionalStatistics).toHaveBeenLastCalledWith(undefined, 5, { investor: 'investment_trust', exchange: 'ALL', q: '不存在', page: 1 })
+  })
+  it('asks the server for each page and returns to page one when the filter changes', async () => {
+    vi.mocked(api.taiwanInstitutionalStatistics).mockImplementation(async (_date, _window, query) => ({ ...snapshot(), total: 120, page: query.page }))
+    mount()
+    expect(await screen.findByText('1/3')).toBeInTheDocument()
+    expect(screen.getByText('120 檔，買賣超由大至小')).toBeInTheDocument()
+    fireEvent.click(screen.getByText('下一頁'))
+    // 換頁期間保留上一頁表格
+    expect(screen.getByRole('link', { name: /台積電/ })).toBeInTheDocument()
+    expect(await screen.findByText('2/3')).toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('交易所'), { target: { value: 'TPEX' } })
+    expect(await screen.findByText('1/3')).toBeInTheDocument()
+    expect(api.taiwanInstitutionalStatistics).toHaveBeenLastCalledWith(undefined, 5, { investor: 'foreign', exchange: 'TPEX', q: '', page: 1 })
   })
   it('uses date and all five windows as independent query contexts', async () => {
+    const firstPage = { investor: 'foreign', exchange: 'ALL', q: '', page: 1 }
     mount('/market-research?date=2026-09-30&window=5')
     await screen.findByRole('link', { name: /台積電/ })
     for (const window of [10, 20, 45, 60]) {
       fireEvent.change(screen.getByLabelText('交易日視窗'), { target: { value: String(window) } })
-      await waitFor(() => expect(api.taiwanInstitutionalStatistics).toHaveBeenLastCalledWith('2026-09-30', window))
+      await waitFor(() => expect(api.taiwanInstitutionalStatistics).toHaveBeenLastCalledWith('2026-09-30', window, firstPage))
     }
     fireEvent.change(screen.getByLabelText('交易日'), { target: { value: '2026-09-29' } })
-    await waitFor(() => expect(api.taiwanInstitutionalStatistics).toHaveBeenLastCalledWith('2026-09-29', 60))
+    await waitFor(() => expect(api.taiwanInstitutionalStatistics).toHaveBeenLastCalledWith('2026-09-29', 60, firstPage))
   })
   it('shows partial and unavailable values without converting them to zero', async () => {
     const data = snapshot()

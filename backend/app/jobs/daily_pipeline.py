@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import logging
 from datetime import date, time, timedelta
+from time import monotonic
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
@@ -172,17 +173,30 @@ def run_taiwan_update(evening: bool = False, *, trigger: str = "scheduled",
     finally:
         # After the research/ranking/Quant chain, so refetched queries see completed outputs.
         notify_daily_data_updated()
-        prepare_market_breadth()
+        prepare_page_snapshots()
 
 
-def prepare_market_breadth() -> None:
-    """Compute the page's default breadth query now, so opening the page does not wait for it."""
-    try:
-        from app.taiwan.market_breadth_service import MarketBreadthValuationService
+def prepare_page_snapshots() -> None:
+    """Compute the slow pages' default queries now, so opening them does not wait.
 
-        MarketBreadthValuationService().cached_snapshot(sections="breadth")
-    except Exception:
-        logger.exception("Market breadth preparation failed; the page computes it on request")
+    Unchanged inputs cost about a second: every page keeps its result until a stored input changes.
+    """
+    from app.taiwan.beginner_selection import BeginnerSelectionService
+    from app.taiwan.market_breadth_service import MarketBreadthValuationService
+    from app.taiwan.vcp.service import TaiwanVcpScanService
+
+    for name, prepare in (
+        ("beginner selection", lambda: BeginnerSelectionService().prepare()),
+        ("market breadth", lambda: MarketBreadthValuationService().cached_snapshot(sections="breadth")),
+        ("VCP scan", lambda: TaiwanVcpScanService().cached_snapshot()),
+    ):
+        started = monotonic()
+        try:
+            prepare()
+        except Exception:
+            logger.exception("Preparing %s failed; the page computes it on request", name)
+        else:
+            logger.info("Prepared %s in %.1fs", name, monotonic() - started)
 
 
 def _run_live_quant(result, *, only_missing: bool = False) -> None:
@@ -322,6 +336,7 @@ def start_scheduler(repo: KlineRepository, capset: CapabilitySet) -> AsyncIOSche
             logger.info("Taiwan fundamentals warm: %s", warm_fundamentals())
         except Exception:
             logger.exception("Taiwan fundamentals warm failed")
+        prepare_page_snapshots()
 
     scheduler.add_job(
         _scheduled_fundamentals_warm,
@@ -363,6 +378,7 @@ def start_scheduler(repo: KlineRepository, capset: CapabilitySet) -> AsyncIOSche
                     notify_daily_data_updated()
         except Exception:
             logger.exception("Taiwan official evidence refresh failed: %s", kind)
+        prepare_page_snapshots()
 
     for hour, minute in ((8, 30), (17, 45)):
         scheduler.add_job(

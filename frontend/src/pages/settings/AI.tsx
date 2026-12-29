@@ -570,6 +570,7 @@ function AutoAiExplainCard() {
         <p className="text-xs text-muted">
           {!last ? '尚未執行；下一次資料更新完成後會自動開始。'
             : last.status === 'no_candidates' ? `上次執行（${last.ran_at}）：今日沒有可用候選，未產生。`
+            : last.status === 'ai_unavailable' ? `上次執行（${last.ran_at}）：AI 無法使用，未產生（${last.reason ?? '原因不明'}）。`
             : last.status === 'error' ? `上次執行（${last.ran_at}）失敗：${last.reason ?? '未知錯誤'}。`
             : `上次執行（${last.ran_at}）：新產生 ${last.generated?.length ?? 0} 檔、已有紀錄略過 ${last.skipped?.length ?? 0} 檔、失敗 ${failed.length} 檔。`}
         </p>

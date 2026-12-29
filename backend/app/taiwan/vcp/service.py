@@ -19,6 +19,7 @@ from app.taiwan.observed_universe import ObservedUniverseStore
 from app.taiwan.pattern_scan import _clean, _valid_bar
 from app.taiwan.realtime.calendar import TaiwanTradingCalendar
 from app.taiwan.research_metrics import research_sessions
+from app.taiwan.snapshot_cache import SnapshotCache, input_generation
 from app.taiwan.universe import TaiwanSecurityMaster, get_security_master
 from app.taiwan.vcp.detect import LOOKBACK_DAYS, MIN_BARS, analyze, rs_percentiles, weighted_return
 
@@ -27,6 +28,7 @@ PRICE_COLUMNS = ("open", "high", "low", "close")
 READ_SESSIONS = 300
 RULES = {"min_bars": MIN_BARS, "lookback_days": LOOKBACK_DAYS, "prefilter_min_price": 10.0,
          "prefilter_min_avg_volume_shares": 200_000, "max_above_pivot_pct": 3.0, "max_risk_pct": 15.0}
+_SNAPSHOTS: SnapshotCache[dict[str, Any]] = SnapshotCache(4)
 
 
 class TaiwanVcpScanService:
@@ -138,6 +140,14 @@ class TaiwanVcpScanService:
                                          end_session=target, measure="volume") == "verified"
         return {"bars": bars, "no_trade_skipped": skipped,
                 **({} if volume_ok else {"reason": "share_count_event_in_volume_window"})}
+
+    def cached_snapshot(self, target_date: date | None = None) -> dict[str, Any]:
+        """Reuse a finished scan until a stored input or the resolved session changes."""
+        return _SNAPSHOTS.get(
+            lambda: (self.resolve_target(target_date), input_generation([
+                self.daily_store._data_dir, self.evidence_store._data_dir, self.security_master.cache_path,
+                self.actions.path, self.actions.path.with_name("coverage.json")])),
+            lambda: self.snapshot(target_date))
 
     def snapshot(self, target_date: date | None = None) -> dict[str, Any]:
         target = self.resolve_target(target_date)

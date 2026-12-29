@@ -102,3 +102,21 @@ def test_zero_volume_stock_does_not_break_the_scan(tmp_path):
     assert snap["status"] == "available"
     item = next(i for i in snap["items"] if i["symbol"] == "2330.TWSE")
     assert item["breakout_volume_ratio"] is None and item["signal"] is False
+
+
+def test_cached_scan_is_reused_until_an_input_changes(tmp_path, monkeypatch):
+    from app.taiwan.vcp import service as module
+
+    monkeypatch.setattr(module, "_SNAPSHOTS", type(module._SNAPSHOTS)(4))
+    vcp = _series([20, 9, 4])
+    target = vcp[-1]["date"]
+    service, _ = _service(tmp_path, _rows("2330.TWSE", vcp))
+    service.security_master.cache_path = tmp_path / "master.parquet"
+    service.actions.path = tmp_path / "actions" / "events.parquet"
+
+    first = service.cached_snapshot(target)
+    assert first == service.snapshot(target)
+    assert service.cached_snapshot(target) is first
+    service.daily_store.write_batch(pl.DataFrame(
+        _rows("2317.TWSE", vcp), schema_overrides={"amount": pl.Float64, "quote_ts": pl.Int64}))
+    assert service.cached_snapshot(target) == service.snapshot(target) != first

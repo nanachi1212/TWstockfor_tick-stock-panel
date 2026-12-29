@@ -570,7 +570,7 @@ def test_cached_snapshot_is_shared_until_an_input_or_the_expected_session_change
             actions=CorporateActionStore(tmp_path / "actions"),
             fundamentals=TaiwanFundamentalStore(tmp_path))
 
-    monkeypatch.setattr(module, "_SNAPSHOTS", type(module._SNAPSHOTS)())
+    monkeypatch.setattr(module, "_SNAPSHOTS", type(module._SNAPSHOTS)(8))
     clock = [datetime(2026, 9, 29, 18, tzinfo=TAIPEI)]
     monkeypatch.setattr(module, "taipei_now", lambda: clock[0])
     computed = []
@@ -622,10 +622,16 @@ def test_prepared_breadth_is_the_snapshot_the_page_requests(monkeypatch):
     # The page's default request: no date, both markets, 20 sessions, breadth tab.
     TestClient(app).get("/market-research/breadth-valuation?market=composite&days=20&sections=breadth")
     prepared = []
+    others = []
+    monkeypatch.setattr("app.taiwan.beginner_selection.BeginnerSelectionService.prepare",
+                        lambda self: others.append("selection") or (_ for _ in ()).throw(OSError))
+    monkeypatch.setattr("app.taiwan.vcp.service.TaiwanVcpScanService.cached_snapshot",
+                        lambda self: others.append("vcp"))
     monkeypatch.setattr(MarketBreadthValuationService, "cached_snapshot",
                         lambda self, as_of=None, market="composite", days=20, sections="all":
                         prepared.append((as_of, market, days, sections)))
-    daily_pipeline.prepare_market_breadth()
+    daily_pipeline.prepare_page_snapshots()
     assert prepared == calls
+    assert others == ["selection", "vcp"]  # one failure does not stop the other pages
     monkeypatch.setattr(MarketBreadthValuationService, "cached_snapshot", MagicMock(side_effect=OSError))
-    daily_pipeline.prepare_market_breadth()  # never breaks the update chain
+    daily_pipeline.prepare_page_snapshots()  # never breaks the update chain

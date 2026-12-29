@@ -61,7 +61,7 @@ export const QK = {
   taiwanStockDetail:    (symbol: string, days?: number) => ['taiwan-stock-detail', symbol, days ?? 120] as const,
   taiwanCurrentData:    (symbol: string) => ['taiwan-current-data', symbol] as const,
   institutionalFlowSeries: ['institutional-flow-series'] as const,
-  institutionalStatistics: (date: string, window: number) => ['institutional-statistics', date || 'latest', window] as const,
+  institutionalStatistics: (date: string, window: number, page: import('./marketResearch').InstitutionalStatisticsPage) => ['institutional-statistics', date || 'latest', window, page] as const,
   industryRotation: (date: string) => ['industry-rotation', date || 'latest'] as const,
   marketHeatmap: (date: string) => ['market-heatmap', date || 'latest'] as const,
   groupRanking: (date: string) => ['group-ranking', date || 'latest'] as const,
