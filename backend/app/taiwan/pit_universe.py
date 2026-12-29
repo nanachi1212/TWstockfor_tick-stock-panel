@@ -57,6 +57,13 @@ UNIVERSE_COLUMNS: list[str] = [
 ]
 
 
+def classification_since(frame: pl.DataFrame, first: date) -> pl.DataFrame:
+    """Rows that can decide any session from ``first`` on: later ones plus the latest before it."""
+    effective = pl.col("classification_effective_from")
+    latest = effective.filter(effective <= first).max().over("code", "exchange")
+    return frame.filter((effective > first) | (effective == latest))
+
+
 class PitUniverse:
     """Assembles per-session market truth from the census + classification stores.
 

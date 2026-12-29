@@ -235,3 +235,33 @@ async def test_reversed_wake_order_runs_missing_primary_once_then_preserves_late
     finally:
         scheduler.shutdown(wait=True)
         await asyncio.sleep(0)
+
+
+@pytest.mark.parametrize("head_fails", [False, True])
+def test_after_close_research_extends_a_store_that_starts_too_late(monkeypatch, head_fails):
+    from app.taiwan.market_breadth_service import BREADTH_HISTORY_DAYS
+
+    target = date(2026, 12, 28)
+    floor = target - timedelta(days=BREADTH_HISTORY_DAYS)
+    span = [date(2026, 5, 1), date(2026, 12, 24)]
+    pulls = []
+
+    def snapshot(start, end, *, store):
+        pulls.append((start, end))
+        if start < span[0] and head_fails:
+            raise RuntimeError("provider timeout")
+        span[:] = [min(start, span[0]), max(end, span[1])]
+
+    store = SimpleNamespace(read_verified_coverage=lambda: (*span, ()))
+    monkeypatch.setattr("app.taiwan.corporate_actions.CorporateActionStore", lambda: store)
+    monkeypatch.setattr("app.taiwan.quant.primary_oos_runner.complete_action_sources", Mock())
+    monkeypatch.setattr("app.taiwan.quant.primary_oos_runner._action_snapshot", snapshot)
+    monkeypatch.setattr("app.taiwan.daily_update.resolve_target_latest_trading_date", lambda: target)
+    monkeypatch.setattr("app.taiwan.market_valuation.refresh_valuation", Mock(return_value={}))
+    result = daily_pipeline._refresh_after_close_research()
+    # New sessions are stored before the old history is requested, and survive its failure.
+    assert pulls == [(date(2026, 5, 1), target), (floor, target)]
+    assert result["corporate_actions"] == {"status": "verified", "end": target.isoformat()}
+    if not head_fails:
+        daily_pipeline._refresh_after_close_research()
+        assert len(pulls) == 2 and span[0] == floor

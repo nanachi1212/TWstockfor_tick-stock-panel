@@ -529,3 +529,103 @@ def test_verified_coverage_process_reuse_invalidation_and_deletion(tmp_path):
         assert store.read_verified_coverage() is None
     marker.unlink()
     assert store.read_verified_coverage() is None
+
+
+def test_classification_since_decides_every_later_session_like_the_full_history():
+    from app.taiwan.pit_universe import PitUniverse, classification_since
+
+    first = date(2026, 6, 1)
+    changes = [("A", -90, "stock", "verified"), ("A", -30, "etf", "verified"), ("A", 5, None, "data_insufficient"),
+               ("B", 0, "stock", "verified"), ("C", 3, "stock", "verified"), ("D", -10, "stock", "verified")]
+    full = pl.DataFrame([{"code": code, "exchange": "TWSE", "instrument_type": kind,
+                          "classification_effective_from": first + timedelta(days=offset),
+                          "instrument_type_status": status} for code, offset, kind, status in changes])
+    observed = pl.DataFrame([{"date": first + timedelta(days=n), "raw_code": code, "exchange": "TWSE"}
+                             for n in range(8) for code in "ABCDE"])
+    reduced = classification_since(full, first)
+    assert reduced.height == 5  # A's superseded first row is gone
+    universe = PitUniverse(MagicMock(), MagicMock())
+    for n in range(8):
+        day = first + timedelta(days=n)
+        assert universe.as_of(day, observed=observed, classification=reduced).equals(
+            universe.as_of(day, observed=observed, classification=full))
+
+
+def test_cached_snapshot_is_shared_until_an_input_or_the_expected_session_changes(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from app.taiwan import market_breadth_service as module
+    from app.taiwan.benchmark_store import TaiwanBenchmarkStore
+    from app.taiwan.corporate_actions import CorporateActionStore
+    from app.taiwan.daily_store import TaiwanDailyStore
+    from app.taiwan.historical_classification import HistoricalClassificationStore
+    from app.taiwan.pit_universe import PitUniverse
+
+    def service():
+        return MarketBreadthValuationService(
+            daily=TaiwanDailyStore(tmp_path / "daily"),
+            universe=PitUniverse(ObservedUniverseStore(tmp_path / "census"),
+                                 HistoricalClassificationStore(tmp_path / "classification")),
+            benchmarks=TaiwanBenchmarkStore(tmp_path / "benchmark.parquet"),
+            actions=CorporateActionStore(tmp_path / "actions"),
+            fundamentals=TaiwanFundamentalStore(tmp_path))
+
+    monkeypatch.setattr(module, "_SNAPSHOTS", type(module._SNAPSHOTS)())
+    clock = [datetime(2026, 9, 29, 18, tzinfo=TAIPEI)]
+    monkeypatch.setattr(module, "taipei_now", lambda: clock[0])
+    computed = []
+    original = MarketBreadthValuationService.snapshot
+    monkeypatch.setattr(MarketBreadthValuationService, "snapshot",
+                        lambda self, *args: computed.append(args) or original(self, *args))
+
+    def write_bar(day):
+        TaiwanDailyStore(tmp_path / "daily").write_batch(pl.DataFrame([{
+            "symbol": "2330.TWSE", "date": day, "open": 1.0, "high": 1.0, "low": 1.0, "close": 1.0,
+            "volume": 1.0, "amount": 1.0, "quote_ts": None}]))
+
+    write_bar(date(2026, 9, 28))
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(lambda _: service().cached_snapshot(market="TWSE", sections="breadth"), range(8)))
+    assert len(computed) == 1 and all(r is results[0] for r in results)
+    assert results[0].as_of == date(2026, 9, 28) and results[0].stale
+    write_bar(date(2026, 9, 29))
+    fresh = service().cached_snapshot(market="TWSE", sections="breadth")
+    assert len(computed) == 2 and fresh.as_of == date(2026, 9, 29) and not fresh.stale
+    clock[0] = datetime(2026, 9, 30, 18, tzinfo=TAIPEI)
+    assert service().cached_snapshot(market="TWSE", sections="breadth").stale
+    service().cached_snapshot(market="TPEX", sections="breadth")
+    assert len(computed) == 4
+    HistoricalClassificationStore(tmp_path / "classification").write(date(2026, 9, 28), [])
+    service().cached_snapshot(market="TPEX", sections="breadth")
+    assert len(computed) == 5
+
+
+@pytest.mark.parametrize("price", [10.1, 33.35, 0.07, 1234.5])
+def test_flat_price_is_never_above_its_own_average(price):
+    # Summing these as an array rounds below price * length and would count them as above.
+    days = sessions()
+    rows = [{"symbol": f"S{i}.TWSE", "date": d, "close": price, "high": price, "low": price}
+            for i in range(3) for d in days]
+    got = breadth(rows, days)
+    assert [got.metrics[name].value for name in ("ma20", "ma60", "ma240")] == [0, 0, 0]
+    assert got.metrics["new_high_52w"].value == got.metrics["new_low_52w"].value == 0
+
+
+def test_prepared_breadth_is_the_snapshot_the_page_requests(monkeypatch):
+    from app.jobs import daily_pipeline
+
+    calls = []
+    monkeypatch.setattr("app.api.market_breadth.MarketBreadthValuationService", lambda: MagicMock(
+        cached_snapshot=lambda *args: calls.append(args) or (_ for _ in ()).throw(OSError)))
+    app = FastAPI()
+    app.include_router(router)
+    # The page's default request: no date, both markets, 20 sessions, breadth tab.
+    TestClient(app).get("/market-research/breadth-valuation?market=composite&days=20&sections=breadth")
+    prepared = []
+    monkeypatch.setattr(MarketBreadthValuationService, "cached_snapshot",
+                        lambda self, as_of=None, market="composite", days=20, sections="all":
+                        prepared.append((as_of, market, days, sections)))
+    daily_pipeline.prepare_market_breadth()
+    assert prepared == calls
+    monkeypatch.setattr(MarketBreadthValuationService, "cached_snapshot", MagicMock(side_effect=OSError))
+    daily_pipeline.prepare_market_breadth()  # never breaks the update chain

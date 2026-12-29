@@ -181,7 +181,8 @@ class HistoricalClassificationStore:
 
     def read(self) -> pl.DataFrame:
         files = sorted(self._data_dir.glob("date=*/part.parquet"))
-        frames = [f for f in (pl.read_parquet(p) for p in files) if f.height]
+        # One parallel collect: hundreds of small partitions are slow to open one by one.
+        frames = [f for f in pl.collect_all([pl.scan_parquet(p) for p in files]) if f.height]
         frame = pl.concat(frames, how="diagonal_relaxed") if frames else pl.DataFrame(schema=_SCHEMA)
         return _with_type_contract(frame)
 

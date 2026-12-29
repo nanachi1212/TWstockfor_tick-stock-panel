@@ -21,7 +21,7 @@ def get_breadth_valuation(as_of: date | None = None, market: Market = "composite
                          days: int = Query(default=20, ge=1, le=60),
                          sections: Sections = "all") -> BreadthValuationResponse:
     try:
-        return MarketBreadthValuationService().snapshot(as_of, market, days, sections)
+        return MarketBreadthValuationService().cached_snapshot(as_of, market, days, sections)
     except (OSError, ValueError, pl.exceptions.PolarsError) as exc:
         raise HTTPException(503, "Market research source data unavailable") from exc
 

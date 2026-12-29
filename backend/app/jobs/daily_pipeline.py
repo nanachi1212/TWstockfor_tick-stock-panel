@@ -43,14 +43,15 @@ def _lock_forward_selections(update, *, only_missing: bool = False) -> None:
 def _refresh_after_close_research() -> dict[str, object]:
     """Extend audited corporate-action coverage and append valuation history.
 
-    This uses the existing audited corporate-action updater and valuation store;
-    the scheduled job only fetches the uncovered tail and never bootstraps a
-    missing full history implicitly.
+    This uses the existing audited corporate-action updater and valuation store.
+    New sessions come first; then a store that starts later than the longest reader
+    window is extended back to it, once. It never bootstraps a missing store.
     """
     result: dict[str, object] = {}
     try:
         from app.taiwan.corporate_actions import CorporateActionStore
         from app.taiwan.daily_update import resolve_target_latest_trading_date
+        from app.taiwan.market_breadth_service import BREADTH_HISTORY_DAYS
         from app.taiwan.quant.primary_oos_runner import _action_snapshot, complete_action_sources
 
         store = CorporateActionStore()
@@ -70,9 +71,14 @@ def _refresh_after_close_research() -> dict[str, object]:
             result["corporate_actions"] = {
                 "status": "verified", "end": coverage[1].isoformat(),
             }
+        # A store rebuilt from a recent date kept that start forever, so every 52-week
+        # window stayed unavailable. A failure here leaves the finished tail in place.
+        floor = target - timedelta(days=BREADTH_HISTORY_DAYS)
+        if coverage is not None and coverage[0] > floor:
+            _action_snapshot(floor, coverage[1], store=store)
     except Exception as exc:
         logger.warning("Scheduled corporate-action coverage refresh failed: %s", exc)
-        result["corporate_actions"] = {"status": "unavailable", "reason": "refresh_failed"}
+        result.setdefault("corporate_actions", {"status": "unavailable", "reason": "refresh_failed"})
 
     try:
         from app.taiwan.market_breadth_service import fundamental_store
@@ -166,6 +172,17 @@ def run_taiwan_update(evening: bool = False, *, trigger: str = "scheduled",
     finally:
         # After the research/ranking/Quant chain, so refetched queries see completed outputs.
         notify_daily_data_updated()
+        prepare_market_breadth()
+
+
+def prepare_market_breadth() -> None:
+    """Compute the page's default breadth query now, so opening the page does not wait for it."""
+    try:
+        from app.taiwan.market_breadth_service import MarketBreadthValuationService
+
+        MarketBreadthValuationService().cached_snapshot(sections="breadth")
+    except Exception:
+        logger.exception("Market breadth preparation failed; the page computes it on request")
 
 
 def _run_live_quant(result, *, only_missing: bool = False) -> None:

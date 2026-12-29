@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import threading
+from collections import OrderedDict
 from datetime import date, timedelta
 from functools import cache
 from pathlib import Path
@@ -18,15 +20,19 @@ from app.taiwan.fundamentals import TaiwanFundamentalStore
 from app.taiwan.market_breadth import (
     BreadthWindowCache,
     MarketBreadthStats,
+    PriceMatrix,
     accumulate_ad_line,
     calculate_breadth,
 )
 from app.taiwan.market_valuation import MarketValuationStats, calculate_valuation
-from app.taiwan.pit_universe import PitUniverse
+from app.taiwan.pit_universe import PitUniverse, classification_since
 from app.taiwan.realtime.calendar import TaiwanTradingCalendar, taipei_now
 
 Market = Literal["TWSE", "TPEX", "composite"]
 Sections = Literal["breadth", "valuation", "all"]
+#: Calendar days read before the requested date: 60 sessions of history, each with a
+#: 52-week window. Corporate-action coverage is kept at least this long.
+BREADTH_HISTORY_DAYS = 550
 
 
 class BreadthValuationResponse(BaseModel):
@@ -44,6 +50,11 @@ class BreadthValuationResponse(BaseModel):
     warnings: list[str] = Field(default_factory=list)
     usage_scope: Literal["descriptive_history"] = "descriptive_history"
     strategy_lab_eligible: Literal[False] = False
+
+
+_SNAPSHOT_LOCK = threading.Lock()
+_SNAPSHOTS: OrderedDict[tuple[Any, ...], BreadthValuationResponse] = OrderedDict()
+_SNAPSHOT_LIMIT = 8
 
 
 def fundamental_store() -> TaiwanFundamentalStore:
@@ -66,6 +77,38 @@ class MarketBreadthValuationService:
         self.fundamentals = fundamentals or fundamental_store()
         self.calendar = calendar or TaiwanTradingCalendar()
 
+    def cached_snapshot(self, as_of: date | None = None, market: Market = "composite",
+                        days: int = 20, sections: Sections = "all") -> BreadthValuationResponse:
+        """Reuse a computed snapshot until a stored input or the expected session changes.
+
+        The identity is taken before computing, so a write during the computation
+        makes the next request recompute. Callers must not mutate the response.
+        """
+        if sections == "valuation":
+            return self.snapshot(as_of, market, days, sections)
+        with _SNAPSHOT_LOCK:  # concurrent requests wait for one computation
+            now = taipei_now()
+            key = (as_of or now.date(), resolve_target_latest_trading_date(
+                calendar=self.calendar, as_of_dt=now, evidence_store=self.universe.census),
+                as_of is None, market, days, sections, self._input_generation(sections))
+            cached = _SNAPSHOTS.get(key)
+            if cached is None:
+                cached = _SNAPSHOTS[key] = self.snapshot(as_of, market, days, sections)
+                while len(_SNAPSHOTS) > _SNAPSHOT_LIMIT:
+                    _SNAPSHOTS.popitem(last=False)
+            _SNAPSHOTS.move_to_end(key)
+            return cached
+
+    def _input_generation(self, sections: Sections) -> tuple[Any, ...]:
+        from app.taiwan.beginner_selection import _path_generation
+
+        paths = [self.daily._data_dir, self.universe.census._data_dir,
+                 self.universe.classification._data_dir, self.benchmarks.path,
+                 self.actions.path, self.actions.path.with_name("coverage.json")]
+        if sections == "all":
+            paths.append(self.fundamentals.path)
+        return tuple(_path_generation(path) for path in paths)
+
     def snapshot(self, as_of: date | None = None, market: Market = "composite",
                  days: int = 20, sections: Sections = "all") -> BreadthValuationResponse:
         now = taipei_now()
@@ -81,11 +124,9 @@ class MarketBreadthValuationService:
         if sections == "valuation":
             return self._valuation_snapshot(requested, market, explicit_date=as_of is not None,
                                             freshness_target=freshness_target)
-        start = requested - timedelta(days=550)
-        prices = self.daily.read_range(None, start, requested)
-        price_index: dict[str, dict[date, dict[str, Any]]] = {}
-        for row in prices.iter_rows(named=True):
-            price_index.setdefault(row["symbol"], {})[row["date"]] = row
+        start = requested - timedelta(days=BREADTH_HISTORY_DAYS)
+        prices = self.daily.read_range(None, start, requested).select(
+            "symbol", "date", "high", "low", "close")
         benchmark = self.benchmarks.read().filter(pl.col("date") <= requested)
         exchanges = ("TWSE", "TPEX") if market == "composite" else (market,)
         sessions: dict[str, list[date]] = {}
@@ -130,8 +171,9 @@ class MarketBreadthValuationService:
             return events
 
         census = self.universe.census.read_range(None, targets[0], targets[-1])
-        classification = self.universe.classification.read()
+        classification = classification_since(self.universe.classification.read(), targets[0])
         window_cache = BreadthWindowCache()
+        matrix = PriceMatrix(prices)
         for day in targets:
             truth = self.universe.as_of(day, observed=census, classification=classification)
             eligibility = {r["market_symbol"]: (r["instrument_type"], r["instrument_type_status"])
@@ -140,7 +182,7 @@ class MarketBreadthValuationService:
             stamps = census.filter(pl.col("date") == day)["retrieved_at"].drop_nulls().to_list()
             response.history.append(calculate_breadth(
                 prices, day=day, market=market, sessions=sessions,
-                prices_by_symbol=price_index,
+                prices=matrix,
                 window_cache=window_cache,
                 eligibility=eligibility, verified_observed_stocks=verified_stocks,
                 unresolved_days=unresolved, actions_for_window=actions_for_window,

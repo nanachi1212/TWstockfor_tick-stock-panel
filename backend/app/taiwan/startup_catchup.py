@@ -197,6 +197,8 @@ def _run(app_state: Any) -> None:
         _LAST["official_evidence"] = {"status": "error", "reason": type(exc).__name__}
         logger.warning("startup official evidence catch-up failed: %s", exc)
 
+    daily_pipeline.prepare_market_breadth()
+
     # 放在日線更新之後 (預熱名單取自最新日線的成交量)。FinMind 有限速, 可能跑數小時。
     try:
         need, reason = needs_fundamentals_catchup()
