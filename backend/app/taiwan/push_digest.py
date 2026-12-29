@@ -148,9 +148,12 @@ def build_evening_text(as_of: str | None = None) -> str:
     return "\n".join(lines)
 
 
-def send_text(text: str) -> list[str]:
-    """Send to the globally enabled LINE/Telegram channels; returns only channels that really delivered."""
-    channels = _channels()
+def send_text(text: str, only: str | None = None) -> list[str]:
+    """Send to the globally enabled LINE/Telegram channels; returns only channels that really delivered.
+
+    ``only`` narrows that to one channel; it never turns on a channel the user left off.
+    """
+    channels = [c for c in _channels() if only in (None, c)]
     sent: list[str] = []
     if "line" in channels and webhook_adapter.send_line(
         preferences.get_line_channel_access_token(), preferences.get_line_target_id(), "", text,

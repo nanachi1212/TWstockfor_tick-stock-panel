@@ -452,3 +452,48 @@ def test_schedule_is_skipped_under_pytest_and_never_hits_network(monkeypatch):
     assert startup_catchup._STARTED.is_set() is False
     assert startup_catchup.last_result() == {"status": "skipped", "reason": "pytest"}
     startup_catchup.cancel()
+
+
+def test_bot_reports_a_conflict_once_and_recovers(monkeypatch, caplog):
+    bot = telegram_bot.TelegramQueryBot()
+    replies = [409, 409, 200]
+
+    def get(url, **kwargs):
+        status = replies.pop(0)
+        if not replies:
+            bot.stop()
+        return SimpleNamespace(status_code=status, json=lambda: {"description": "Conflict: other getUpdates", "result": []})
+
+    monkeypatch.setattr(telegram_bot, "is_enabled", lambda: True)
+    monkeypatch.setattr(preferences, "get_telegram_bot_token", lambda: "secret-token")
+    monkeypatch.setattr(preferences, "get_telegram_chat_id", lambda: "42")
+    monkeypatch.setattr(telegram_bot.httpx, "get", get)
+    monkeypatch.setattr(bot._stop, "wait", lambda seconds: None)
+    with caplog.at_level("INFO"):
+        bot._loop()
+    assert caplog.text.count("Conflict: other getUpdates") == 1
+    assert caplog.text.count("telegram queries resumed") == 1
+    assert "secret-token" not in caplog.text
+
+
+def test_only_successful_polls_are_dropped_from_the_log():
+    import logging
+
+    def keep(url, status):
+        return telegram_bot._keep_httpx_record(logging.LogRecord(
+            "httpx", logging.INFO, "", 0, 'HTTP Request: %s %s "%s %d %s"', ("GET", url, "HTTP/1.1", *status), None,
+        ))
+
+    assert not keep("https://api.telegram.org/botX/getUpdates?timeout=25", (200, "OK"))
+    assert keep("https://api.telegram.org/botX/getUpdates?timeout=25", (409, "Conflict"))
+    assert keep("https://api.telegram.org/botX/sendMessage", (200, "OK"))
+
+
+@pytest.mark.parametrize(("enabled", "expected"), [(["line", "telegram"], ["telegram"]), (["line"], [])])
+def test_anomaly_summary_goes_to_telegram_only(monkeypatch, isolated_prefs, enabled, expected):
+    isolated_prefs["channels"] = enabled
+    sent = []
+    monkeypatch.setattr(push_digest.webhook_adapter, "send_line", lambda *a: sent.append("line") or True)
+    monkeypatch.setattr(push_digest.webhook_adapter, "send_telegram", lambda *a: sent.append("telegram") or True)
+    watchlist_anomaly._push([{"name": "台積電", "symbol": "2330.TWSE", "message": "自選股大漲 +4.00%，現價 1000", "price": 1000}])
+    assert sent == expected

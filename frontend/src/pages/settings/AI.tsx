@@ -503,7 +503,7 @@ function EventAiExplainCard() {
       <div className="flex items-center justify-between gap-3">
         <div className="min-w-0">
           <p className="text-sm font-medium text-foreground">提醒觸發後附上 AI 解讀</p>
-          <p className="text-xs text-muted">自動監控的承接／突破／失效提醒會先照原樣送出；開啟後，AI 另外補一則「發生什麼、為什麼重要、接下來看什麼」，送到同樣的通道。AI 不可用時只是不補，不影響原本提醒。</p>
+          <p className="text-xs text-muted">自動監控的承接／突破／失效提醒會先照原樣送出；開啟後，AI 另外補一則「發生什麼、為什麼重要、接下來看什麼」，只送 Telegram，把 LINE 每月有限的則數留給提醒本身。AI 不可用時只是不補，不影響原本提醒。</p>
         </div>
         <Toggle checked={enabled} onChange={() => !toggle.isPending && toggle.mutate()} />
       </div>

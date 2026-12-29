@@ -932,3 +932,15 @@ def test_stalled_mis_request_gives_up_without_a_retry(monkeypatch):
     monkeypatch.setattr(http, "throttle", lambda *a, **k: None)
     assert TwseMisRealtimeProvider().fetch_quotes(["2330.TWSE"]) == {}
     assert timeouts == [5.0]
+
+
+def test_mis_response_times_are_summarised_per_batch(monkeypatch, caplog):
+    from app.taiwan.realtime import mis_provider
+
+    monkeypatch.setattr(mis_provider, "_OUTCOME_BATCH", 4)
+    provider = TwseMisRealtimeProvider()
+    with caplog.at_level("INFO"):
+        for ok, seconds in ((True, 0.1), (True, 2.0), (True, 4.5), (False, 5.0)):
+            provider._record(ok, seconds)
+    assert "last 4 requests: 3 answered (1 within 1s, 2 within 3s, slowest 4.5s), 1 failed" in caplog.text
+    assert provider._outcomes == []

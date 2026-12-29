@@ -21,6 +21,12 @@ from app.taiwan.push_digest import _STATE_LABEL, _fmt_pct, _fmt_price
 
 logger = logging.getLogger(__name__)
 
+
+def _keep_httpx_record(record: logging.LogRecord) -> bool:
+    """Drop httpx's line for each successful long poll; it was two thirds of backend.log."""
+    message = record.getMessage()
+    return not ("/getUpdates" in message and message.endswith('200 OK"'))
+
 _PREF_ENABLED = "telegram_query_enabled"
 _CODE_RE = re.compile(r"^\s*/?([0-9]{4,6}[A-Za-z]?)\s*$")
 _POLL_TIMEOUT_S = 25
@@ -154,6 +160,14 @@ def handle_text(text: str) -> str:
     return "看不懂這個指令。\n" + _HELP
 
 
+def _conflict_reason(response: httpx.Response) -> str:
+    """Telegram's own words for a 409: another program polls this bot, or a webhook is set."""
+    try:
+        return str(response.json()["description"])[:200]
+    except (ValueError, KeyError, TypeError):
+        return "HTTP 409"
+
+
 class TelegramQueryBot:
     """單執行緒長輪詢；start()/stop() 由 lifespan 控制。"""
 
@@ -162,6 +176,7 @@ class TelegramQueryBot:
         self._stop = threading.Event()
         self._offset: int | None = None
         self._offset_token: str | None = None
+        self._conflicted = False
 
     def start(self) -> bool:
         if self._thread is not None and self._thread.is_alive():
@@ -172,6 +187,7 @@ class TelegramQueryBot:
         if not (preferences.get_telegram_bot_token() and preferences.get_telegram_chat_id()):
             logger.info("telegram query bot not started: token or chat_id missing")
             return False
+        logging.getLogger("httpx").addFilter(_keep_httpx_record)
         self._stop.clear()
         self._thread = threading.Thread(target=self._loop, name="telegram-query-bot", daemon=True)
         self._thread.start()
@@ -204,6 +220,16 @@ class TelegramQueryBot:
                     f"{webhook_adapter.TELEGRAM_API_ROOT}/bot{token}/getUpdates",
                     params=params, timeout=_POLL_TIMEOUT_S + 10,
                 )
+                if response.status_code == 409:
+                    if not self._conflicted:
+                        self._conflicted = True
+                        logger.warning("telegram queries are paused: %s", _conflict_reason(response))
+                    self._stop.wait(backoff)
+                    backoff = min(backoff * 2, 60.0)
+                    continue
+                if self._conflicted:
+                    self._conflicted = False
+                    logger.info("telegram queries resumed")
                 if response.status_code != 200:
                     raise RuntimeError(f"HTTP {response.status_code}")
                 payload = response.json()

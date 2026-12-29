@@ -42,12 +42,13 @@ def _plan_alert(event: dict[str, Any]) -> bool:
     return rule is not None and rule.source == "trade_plan"
 
 
-def _channels(event: dict[str, Any]) -> list[str]:
-    """Same routing as the rule-based alert: the global setting wins, else the rule's own channels."""
-    global_channels = preferences.get_external_notification_channels()
-    if global_channels is not None:
-        return list(global_channels)
-    return [c for c in event.get("notify_channels", []) if c in ("line", "telegram")]
+def _uses_telegram(event: dict[str, Any]) -> bool:
+    """Telegram only: LINE's monthly quota is kept for the alerts themselves and the digests.
+
+    The global channel setting wins, else the rule's own channels, as for the rule-based alert.
+    """
+    channels = preferences.get_external_notification_channels()
+    return "telegram" in (event.get("notify_channels", []) if channels is None else channels)
 
 
 def _prompt(event: dict[str, Any], plan: dict[str, Any] | None) -> list[dict[str, str]]:
@@ -95,8 +96,7 @@ def format_followup(event: dict[str, Any], parts: dict[str, str]) -> str | None:
 def _send(event: dict[str, Any]) -> str:
     from app.services.quote_service import _claim_external_delivery
 
-    channels = _channels(event)
-    if not channels:
+    if not _uses_telegram(event):
         return "no_channels"
     try:
         body = format_followup(event, asyncio.run(_explain(event)))
@@ -106,19 +106,11 @@ def _send(event: dict[str, Any]) -> str:
     if body is None:
         return "empty"
     event_id = f"{event.get('alert_id') or event.get('dedup_key')}:ai"
-    sent: list[str] = []
-    claimed: list[str] = []
-    if "line" in channels and _claim_external_delivery(event_id, "line"):
-        claimed.append("line")
-        if webhook_adapter.send_line(preferences.get_line_channel_access_token(), preferences.get_line_target_id(), "", body):
-            sent.append("line")
-    if "telegram" in channels and _claim_external_delivery(event_id, "telegram"):
-        claimed.append("telegram")
-        if webhook_adapter.send_telegram(preferences.get_telegram_bot_token(), preferences.get_telegram_chat_id(), "", body):
-            sent.append("telegram")
-    if sent:
-        return "sent:" + ",".join(sent)
-    return "send_failed" if claimed else "duplicate"
+    if not _claim_external_delivery(event_id, "telegram"):
+        return "duplicate"
+    if webhook_adapter.send_telegram(preferences.get_telegram_bot_token(), preferences.get_telegram_chat_id(), "", body):
+        return "sent:telegram"
+    return "send_failed"
 
 
 def submit(events: list[dict[str, Any]]) -> None:

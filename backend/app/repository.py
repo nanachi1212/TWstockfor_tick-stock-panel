@@ -940,6 +940,8 @@ class KlineRepository:
 
     def _refresh_instruments(self) -> None:
         """載入 instruments 到記憶體。"""
+        if not any((self.store.data_dir / "instruments").glob("**/*.parquet")):
+            return  # 台股名稱來自 Security Master；沒有這份檔案是正常狀態
         try:
             df = pl.scan_parquet(self._inst_glob).collect()
             if not df.is_empty():

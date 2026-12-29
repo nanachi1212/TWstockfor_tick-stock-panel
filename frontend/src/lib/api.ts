@@ -2250,7 +2250,7 @@ export interface Preferences {
   webhook_enabled_default?: boolean
   webhook_default_channels?: string[]
   external_notification_channels?: string[] | null
-  external_notification_status?: Record<string, 'sent' | 'failed' | 'not_configured'>
+  external_notification_status?: Record<string, 'sent' | 'failed' | 'quota_exhausted' | 'not_configured'>
   line_target_id?: string
   line_channel_access_token_masked?: string
   line_configured?: boolean
@@ -3030,7 +3030,7 @@ export const api = {
     ),
 
   preferences: () => request<Preferences>('/api/settings/preferences'),
-  externalNotificationStatus: () => request<{ external_notification_status: Record<string, 'sent' | 'failed' | 'not_configured'> }>('/api/settings/notification-status'),
+  externalNotificationStatus: () => request<{ external_notification_status: Record<string, 'sent' | 'failed' | 'quota_exhausted' | 'not_configured'> }>('/api/settings/notification-status'),
   dataSources: () => request<DataSourcesResponse>('/api/settings/data-sources'),
   dataSource: (name: string) => request<CustomSourceConfig>(`/api/settings/data-sources/${encodeURIComponent(name)}`),
   saveDataSource: (config: CustomSourceConfig) =>

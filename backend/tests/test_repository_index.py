@@ -163,3 +163,7 @@ def test_merge_live_enriched_asset_index_merges_cache(repo):
     assert str(dt) == "2026-07-25"
     assert set(cached["symbol"].to_list()) == {"IX0001.TWSE", "IX0002.TWSE"}
 
+
+def test_missing_stock_instruments_is_not_a_warning(repo, caplog):
+    repo._refresh_instruments()
+    assert "instruments" not in caplog.text

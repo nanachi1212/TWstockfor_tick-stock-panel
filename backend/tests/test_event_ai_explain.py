@@ -56,12 +56,18 @@ def test_followup_is_labeled_ai_and_sent_to_the_rule_channels(env, monkeypatch):
     assert "價格回到承接區" in body and "不是買賣指示" in body
 
 
-def test_global_channels_override_and_duplicate_is_not_resent(env, monkeypatch):
+def test_followup_goes_to_telegram_only_and_duplicate_is_not_resent(env, monkeypatch):
     _explain_ok(monkeypatch)
     monkeypatch.setattr(mod.preferences, "get_external_notification_channels", lambda: ["telegram", "line"])
-    assert mod._send(EVENT) == "sent:line,telegram"
+    assert mod._send(EVENT) == "sent:telegram"
     assert mod._send(EVENT) == "duplicate"
-    assert len(env.sent) == 2
+    assert [channel for channel, _ in env.sent] == ["telegram"]
+
+
+def test_line_only_setup_does_not_spend_an_llm_call(env, monkeypatch):
+    monkeypatch.setattr(mod, "_explain", lambda event: pytest.fail("must not run"))
+    monkeypatch.setattr(mod.preferences, "get_external_notification_channels", lambda: ["line"])
+    assert mod._send(EVENT) == "no_channels" and env.sent == []
 
 
 def test_llm_failure_sends_nothing_and_does_not_raise(env, monkeypatch):

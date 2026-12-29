@@ -18,6 +18,7 @@ Semantics & Boundary Clarification:
 from __future__ import annotations
 
 import logging
+import threading
 import time
 from datetime import date, datetime
 from typing import Any
@@ -30,6 +31,7 @@ from app.taiwan.symbol import TaiwanSymbol, parse_symbol
 
 logger = logging.getLogger(__name__)
 
+_OUTCOME_BATCH = 50
 MIS_ENDPOINT = "https://mis.twse.com.tw/stock/api/getStockInfo.jsp"
 DEFAULT_HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
@@ -105,6 +107,22 @@ class TwseMisRealtimeProvider:
     # requests can get the caller refused, and the service keeps showing the last recent price.
     def __init__(self, timeout: float = 5.0) -> None:
         self.timeout = timeout
+        self._outcomes: list[tuple[bool, float]] = []
+        self._outcomes_lock = threading.Lock()
+
+    def _record(self, ok: bool, seconds: float) -> None:
+        """Log how MIS answered over the last requests: the evidence for choosing ``timeout``."""
+        with self._outcomes_lock:
+            self._outcomes.append((ok, seconds))
+            if len(self._outcomes) < _OUTCOME_BATCH:
+                return
+            outcomes, self._outcomes = self._outcomes, []
+        answered = sorted(taken for ok, taken in outcomes if ok)
+        logger.info(
+            "TWSE MIS last %d requests: %d answered (%d within 1s, %d within 3s, slowest %.1fs), %d failed",
+            len(outcomes), len(answered), sum(t <= 1 for t in answered), sum(t <= 3 for t in answered),
+            answered[-1] if answered else 0.0, len(outcomes) - len(answered),
+        )
 
     def fetch_quotes(
         self,
@@ -130,10 +148,13 @@ class TwseMisRealtimeProvider:
         else:
             channels = "|".join(channel_to_canonical.keys())
             url = f"{MIS_ENDPOINT}?ex_ch={channels}&json=1&delay=0"
+            taken: list[float] = []
             try:
-                raw_data = fetch_json(url, headers=DEFAULT_HEADERS, timeout=self.timeout)
+                raw_data = fetch_json(url, headers=DEFAULT_HEADERS, timeout=self.timeout, on_attempt=taken.append)
                 observed_ms = (time.perf_counter() - t0) * 1000
+                self._record(True, sum(taken))
             except Exception as e:
+                self._record(False, sum(taken))
                 logger.warning("Failed to fetch quotes from TWSE MIS: %s", e)
                 return {}
 

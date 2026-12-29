@@ -641,3 +641,54 @@ def test_disabled_global_channel_does_not_dispatch(monkeypatch):
     service = object.__new__(QuoteService)
 
     service._maybe_send_webhook([{"alert_id": "disabled-1", "symbol": "2330"}], None)
+
+
+class _Reply:
+    def __init__(self, status_code, payload=None):
+        self.status_code = status_code
+        self.headers = {"Retry-After": "60"}
+        self._payload = payload or {}
+
+    def json(self):
+        return self._payload
+
+
+def _line_setup(monkeypatch, used):
+    prefs: dict = {}
+    pushes: list = []
+    notices: list = []
+    monkeypatch.setattr(preferences, "load", lambda: dict(prefs))
+    monkeypatch.setattr(preferences, "save", prefs.update)
+    monkeypatch.setattr(preferences, "get_external_notification_channels", lambda: ["line", "telegram"])
+    monkeypatch.setattr(webhook_adapter, "send_telegram", lambda *a: notices.append(a[-1]) or True)
+    monkeypatch.setattr(httpx, "post", lambda url, **k: pushes.append(url) or _Reply(429))
+    monkeypatch.setattr(httpx, "get", lambda url, **k: _Reply(
+        200, {"totalUsage": used} if url.endswith("/consumption") else {"type": "limited", "value": 200},
+    ))
+    webhook_adapter.clear_delivery_status("line")
+    return pushes, notices
+
+
+def test_used_up_line_quota_pauses_pushes_and_is_announced_once(monkeypatch):
+    pushes, notices = _line_setup(monkeypatch, used=200)
+    try:
+        for _ in range(3):
+            assert not webhook_adapter.send_line("t", "U1", "", "內容")
+        assert len(pushes) == 1
+        assert len(notices) == 1 and "LINE" in notices[0]
+        assert webhook_adapter.delivery_status()["line"] == "quota_exhausted"
+
+        # Saving the settings or pressing the test button asks LINE again; the notice stays monthly.
+        webhook_adapter.clear_delivery_status("line")
+        assert not webhook_adapter.send_line("t", "U1", "", "內容")
+        assert len(pushes) == 2 and len(notices) == 1
+    finally:
+        webhook_adapter.clear_delivery_status("line")
+
+
+def test_line_rate_limit_with_quota_left_does_not_pause(monkeypatch):
+    pushes, notices = _line_setup(monkeypatch, used=10)
+    for _ in range(2):
+        assert not webhook_adapter.send_line("t", "U1", "", "內容")
+    assert len(pushes) == 2 and notices == []
+    assert webhook_adapter.delivery_status()["line"] == "failed"

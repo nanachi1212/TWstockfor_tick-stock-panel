@@ -208,4 +208,5 @@ def _push(events: list[dict[str, Any]]) -> None:
     if len(events) > 10:
         lines.append(f"…另有 {len(events) - 10} 檔")
     lines.append("規則整理，非投資建議。")
-    send_text("\n".join(lines))
+    # These were most of the LINE messages and used up its monthly quota before the month ended.
+    send_text("\n".join(lines), only="telegram")

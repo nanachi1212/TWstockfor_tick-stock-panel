@@ -901,6 +901,7 @@ def test_line_messaging() -> dict:
     from app.services import preferences, webhook_adapter
 
     body = webhook_adapter.alert_message(webhook_adapter.build_test_alert_event())
+    webhook_adapter.clear_delivery_status("line")  # a test always really asks LINE, even while paused
     ok = webhook_adapter.send_line(
         preferences.get_line_channel_access_token(),
         preferences.get_line_target_id(),

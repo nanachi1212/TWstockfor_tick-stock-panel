@@ -15,6 +15,11 @@ from zoneinfo import ZoneInfo
 logger = logging.getLogger(__name__)
 
 LINE_PUSH_URL = "https://api.line.me/v2/bot/message/push"
+LINE_QUOTA_URL = "https://api.line.me/v2/bot/message/quota"
+# A used-up monthly quota is asked about again after this long, so a new month or a bigger plan
+# is picked up without spending a rejected request on every alert.
+_LINE_QUOTA_PAUSE_S = 6 * 3600.0
+_PREF_LINE_QUOTA_NOTICE = "line_quota_notice_month"
 TELEGRAM_API_ROOT = "https://api.telegram.org"
 _MAX_TEXT_LEN = 4096
 _TAIPEI = ZoneInfo("Asia/Taipei")
@@ -22,6 +27,7 @@ _MIN_ALERT_TIME = datetime(2000, 1, 1, tzinfo=_TAIPEI)
 _MAX_FUTURE_SKEW = timedelta(days=1)
 _STATUS_LOCK = threading.Lock()
 _DELIVERY_STATUS: dict[str, str] = {}
+_LINE_PAUSED_UNTIL = 0.0  # time.monotonic()
 
 
 def _retry_after(response, *, telegram: bool = False) -> bool:
@@ -300,8 +306,11 @@ def record_delivery_status(channel: str, status: str) -> None:
 
 
 def clear_delivery_status(channel: str) -> None:
+    global _LINE_PAUSED_UNTIL
     with _STATUS_LOCK:
         _DELIVERY_STATUS.pop(channel, None)
+        if channel == "line":
+            _LINE_PAUSED_UNTIL = 0.0
 
 
 def delivery_status() -> dict[str, str]:
@@ -309,11 +318,51 @@ def delivery_status() -> dict[str, str]:
         return dict(_DELIVERY_STATUS)
 
 
+def _line_quota_used_up(token: str) -> bool:
+    """Whether a rejected push hit the monthly quota, as reported by LINE itself."""
+    import httpx
+
+    headers = {"Authorization": f"Bearer {token}"}
+    try:
+        quota = httpx.get(LINE_QUOTA_URL, headers=headers, timeout=5.0)
+        used = httpx.get(f"{LINE_QUOTA_URL}/consumption", headers=headers, timeout=5.0)
+        if quota.status_code != 200 or used.status_code != 200:
+            return False
+        limit = quota.json()
+        return limit.get("type") == "limited" and used.json()["totalUsage"] >= limit["value"]
+    except Exception as exc:
+        logger.warning("LINE quota lookup failed (%s)", type(exc).__name__)
+        return False
+
+
+def _pause_line_for_quota() -> None:
+    """Stop pushing to LINE for a while and tell the user once a month through Telegram."""
+    global _LINE_PAUSED_UNTIL
+    from app.services import preferences
+
+    month = datetime.now(_TAIPEI).strftime("%Y-%m")
+    with _STATUS_LOCK:
+        _DELIVERY_STATUS["line"] = "quota_exhausted"
+        _LINE_PAUSED_UNTIL = time.monotonic() + _LINE_QUOTA_PAUSE_S
+        notify = preferences.load().get(_PREF_LINE_QUOTA_NOTICE) != month
+        if notify:
+            preferences.save({_PREF_LINE_QUOTA_NOTICE: month})
+    logger.warning("LINE monthly message quota is used up; LINE pushes are paused")
+    channels = preferences.get_external_notification_channels()
+    if notify and (channels is None or "telegram" in channels):
+        send_telegram(
+            preferences.get_telegram_bot_token(), preferences.get_telegram_chat_id(), "",
+            "LINE 本月的推播則數已用完，LINE 暫時收不到提醒，請看 Telegram 或看板。額度恢復後會自動繼續傳送。",
+        )
+
+
 def send_line(channel_access_token: str, target_id: str, title: str, body: str) -> bool:
     token = str(channel_access_token or "").strip()
     target = str(target_id or "").strip()
     text = _message(title, body)
     if not token or not target or not text:
+        return False
+    if time.monotonic() < _LINE_PAUSED_UNTIL:
         return False
 
     try:
@@ -335,6 +384,9 @@ def send_line(channel_access_token: str, target_id: str, title: str, body: str) 
         if response.status_code == 200:
             record_delivery_status("line", "sent")
             return True
+        if response.status_code == 429 and _line_quota_used_up(token):
+            _pause_line_for_quota()
+            return False
         logger.warning("LINE Messaging API push failed: HTTP %s", response.status_code)
     except Exception as exc:
         logger.warning("LINE Messaging API push failed (%s)", type(exc).__name__)

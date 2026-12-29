@@ -56,6 +56,7 @@ export function SettingsMonitoringPanel(_props: { highlight?: string } = {}) {
   const deliveryStatusLabel = (channel: 'line' | 'telegram') => ({
     sent: '上次傳送成功',
     failed: '上次傳送失敗',
+    quota_exhausted: '本月則數已用完，恢復後自動繼續',
     not_configured: '已啟用但尚未設定',
   }[externalStatus[channel] ?? ''] ?? '尚未傳送')
   const isRunning = quoteStatus?.running ?? false
@@ -659,7 +660,7 @@ function PushExtrasCard({ prefs, disabled, hasChannels, telegramConfigured }: {
   return (
     <Card icon={BookOpen} title="一句話推播與自選異常">
       <p className="text-xs text-secondary mb-2">
-        三個功能都走下方勾選的 LINE／Telegram 通道，預設關閉；後端沒開就不會送。
+        「今日一句話」走下方勾選的 LINE／Telegram 通道，自選異常摘要只送 Telegram，把 LINE 每月有限的則數留給重要提醒；預設關閉；後端沒開就不會送。
       </p>
       {!hasChannels && (
         <p className="mb-2 rounded-btn border border-warning/30 bg-warning/10 px-2 py-1 text-xs text-warning">
@@ -684,7 +685,7 @@ function PushExtrasCard({ prefs, disabled, hasChannels, telegramConfigured }: {
       )}
       <ToggleRow
         label="自選股盤中異常摘要"
-        desc={`盤中每 5 分鐘掃一次自選股，漲跌幅超過 ${threshold}% 就提醒；同一天同方向只提醒一次`}
+        desc={`盤中每 5 分鐘掃一次自選股，漲跌幅超過 ${threshold}% 就提醒；同一天同方向只提醒一次，只送 Telegram`}
         checked={Boolean(settings?.watchlist_anomaly_enabled)}
         disabled={disabled || anomaly.isPending}
         onChange={v => anomaly.mutate({ enabled: v })}

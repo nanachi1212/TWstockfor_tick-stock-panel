@@ -49,6 +49,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Callable
 from typing import Any
 
 import httpx
@@ -136,6 +137,7 @@ def fetch_json(
     rpm: int | None = None,
     max_attempts: int = 1,
     initial_backoff: float = 1.0,
+    on_attempt: Callable[[float], None] | None = None,
 ) -> Any:
     """Throttled urllib JSON GET; a slot is consumed by every attempt.
 
@@ -153,6 +155,8 @@ def fetch_json(
 
     ``max_attempts=1`` (the default) is a plain single-shot fetch, matching the
     FinMind and Yahoo adapters, which never retried.
+
+    ``on_attempt`` receives the seconds each attempt took, without the wait for a slot.
     """
     attempt = 0
     backoff = initial_backoff
@@ -160,6 +164,7 @@ def fetch_json(
     while attempt < max_attempts:
         attempt += 1
         throttle(url, rpm=rpm)
+        started = time.perf_counter()
         try:
             req = urllib.request.Request(
                 url, headers=headers or {"User-Agent": DEFAULT_USER_AGENT}
@@ -189,5 +194,8 @@ def fetch_json(
         except json.JSONDecodeError:
             # Data parsing error is permanent; do not retry
             raise
+        finally:
+            if on_attempt is not None:
+                on_attempt(time.perf_counter() - started)
 
     raise RuntimeError(f"Failed to fetch {url} after {max_attempts} attempts")
